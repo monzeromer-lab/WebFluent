@@ -96,16 +96,13 @@
     };
     // A row being dragged stays in the page while the drag runs: scrolled
     // out of the window it is parked — taken out of the flow and hidden —
-    // not let go, or the drag would end with its nodes. The drag over, it
-    // is drawn or let go as the window says.
-    let dragged = null;
-    const keyOf = (node) => {
-      for (const [k, row] of rows) {
-        if (nodesNowOf(row).some((n) => n === node || (n.contains && n.contains(node)))) return k;
-      }
-      return null;
-    };
+    // not let go, or the drag would end with its nodes (it holds the
+    // pointer). `draggable` marks the element it drags `data-dragging`.
+    // The drag over, it is drawn or let go as the window says.
+    const dragging = (row) => nodesNowOf(row).some((n) => n.nodeType === 1 && n.getAttribute && n.getAttribute("data-dragging") !== null);
+    let parked = 0;
     const park = (row) => {
+      if (!row.parked) { row.parked = true; parked++; }
       for (const n of nodesNowOf(row)) {
         if (n.nodeType !== 1 || n.__wfParked) continue;
         n.__wfParked = { position: n.style.position, visibility: n.style.visibility };
@@ -114,6 +111,9 @@
       }
     };
     const unpark = (row) => {
+      if (!row.parked) return;
+      row.parked = false;
+      parked--;
       for (const n of nodesNowOf(row)) {
         if (n.nodeType !== 1 || !n.__wfParked) continue;
         n.style.position = n.__wfParked.position || "";
@@ -158,8 +158,8 @@
       // What left the window, or the list, goes.
       for (const [k, row] of [...rows]) {
         const i = where.get(k);
-        if (i !== undefined && k === dragged && (i < start || i >= end)) park(row);
-        else if (i === undefined || i < start || i >= end) drop(k, row);
+        if (i !== undefined && (i < start || i >= end) && dragging(row)) park(row);
+        else if (i === undefined || i < start || i >= end) { unpark(row); drop(k, row); }
       }
       // What is in it is drawn, or told where it is now, in order.
       untracked(() => {
@@ -288,12 +288,13 @@
     }
 
     listen(box, "scroll", soon, { passive: true });
-    listen(box, "dragstart", (e) => { dragged = keyOf(e.target); });
-    listen(box, "dragend", () => {
-      const k = dragged;
-      dragged = null;
-      if (k !== null && rows.has(k)) soon();
-    });
+    // A drag let go or called off: a row parked for it is drawn or let go.
+    // The element's own handlers end the drag first; these hear it after.
+    const settle = () => { if (parked) soon(); };
+    listen(box, "pointerup", settle);
+    listen(box, "pointercancel", settle);
+    listen(box, "lostpointercapture", settle);
+    if (typeof window !== "undefined") listen(window, "keyup", settle);
     if (observed) {
       // The observer is called after layout and before paint. The size a
       // box is first seen to have — once it is in the page, or shown — is

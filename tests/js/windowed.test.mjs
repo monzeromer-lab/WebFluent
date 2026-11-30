@@ -324,19 +324,23 @@ test("a list fed an item at a time is laid out once in the next frame, with its 
   assert.ok(rows().length < 20, "only the window");
 });
 
+// `draggable` marks the element it drags `data-dragging` while the drag
+// runs, and holds the pointer on it: a row so marked must stay in the page.
 test("a row being dragged stays in the page, hidden, while it is scrolled away, and goes when the drag ends", () => {
   const { WF, document } = load();
   const l = list(WF, document, numbers(1000));
   const r3 = [...l.box.children].find((n) => n.textContent === "r3@3");
-  l.box.dispatchEvent({ type: "dragstart", target: r3 });
+  r3.setAttribute("data-dragging", "");
   l.scroll(32 * 500);
   assert.ok(l.box.contains(r3), "the dragged row is still in the page");
   assert.equal(r3.style.position, "absolute", "out of the flow");
   assert.equal(r3.style.visibility, "hidden", "and not seen");
   assert.ok(!l.rows().includes("r2@2"), "the rest of the old window went");
   const gone = l.stats.gone;
-  l.box.dispatchEvent({ type: "dragend", target: r3 });
-  l.box.dispatchEvent({ type: "scroll" });
+  // Let go: `draggable` ends the drag on the element's own pointerup,
+  // and the list hears it after.
+  r3.removeAttribute("data-dragging");
+  l.box.dispatchEvent({ type: "pointerup", target: r3 });
   assert.ok(!l.box.contains(r3), "the drag over, it goes with the window");
   assert.equal(l.stats.gone, gone + 1, "and its effects with it");
 });
@@ -345,11 +349,29 @@ test("a dragged row scrolled back into the window is shown where it belongs", ()
   const { WF, document } = load();
   const l = list(WF, document, numbers(1000));
   const r3 = [...l.box.children].find((n) => n.textContent === "r3@3");
-  l.box.dispatchEvent({ type: "dragstart", target: r3 });
+  r3.setAttribute("data-dragging", "");
   l.scroll(32 * 500);
   l.scroll(0);
   assert.equal(r3.style.position, "", "back in the flow");
   assert.equal(r3.style.visibility, "");
   assert.deepEqual(l.rows().slice(0, 5), ["r0@0", "r1@1", "r2@2", "r3@3", "r4@4"], "in its place");
-  l.box.dispatchEvent({ type: "dragend", target: r3 });
+});
+
+test("a dragged row whose item leaves the list goes with it", () => {
+  const { WF, document } = load();
+  const l = list(WF, document, numbers(1000));
+  const r3 = [...l.box.children].find((n) => n.textContent === "r3@3");
+  r3.setAttribute("data-dragging", "");
+  l.scroll(32 * 500);
+  l.source.set(numbers(1000).filter((x) => x !== "r3"));
+  l.box.dispatchEvent({ type: "scroll" });
+  assert.ok(!l.box.contains(r3));
+});
+
+test("a row nobody drags is let go when it leaves the window, as before", () => {
+  const { WF, document } = load();
+  const l = list(WF, document, numbers(1000));
+  const r3 = [...l.box.children].find((n) => n.textContent === "r3@3");
+  l.scroll(32 * 500);
+  assert.ok(!l.box.contains(r3));
 });
