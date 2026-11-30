@@ -323,3 +323,33 @@ test("a list fed an item at a time is laid out once in the next frame, with its 
   assert.ok(rows().includes("r219"), `the newest line is drawn: ${rows().join(" ")}`);
   assert.ok(rows().length < 20, "only the window");
 });
+
+test("a row being dragged stays in the page, hidden, while it is scrolled away, and goes when the drag ends", () => {
+  const { WF, document } = load();
+  const l = list(WF, document, numbers(1000));
+  const r3 = [...l.box.children].find((n) => n.textContent === "r3@3");
+  l.box.dispatchEvent({ type: "dragstart", target: r3 });
+  l.scroll(32 * 500);
+  assert.ok(l.box.contains(r3), "the dragged row is still in the page");
+  assert.equal(r3.style.position, "absolute", "out of the flow");
+  assert.equal(r3.style.visibility, "hidden", "and not seen");
+  assert.ok(!l.rows().includes("r2@2"), "the rest of the old window went");
+  const gone = l.stats.gone;
+  l.box.dispatchEvent({ type: "dragend", target: r3 });
+  l.box.dispatchEvent({ type: "scroll" });
+  assert.ok(!l.box.contains(r3), "the drag over, it goes with the window");
+  assert.equal(l.stats.gone, gone + 1, "and its effects with it");
+});
+
+test("a dragged row scrolled back into the window is shown where it belongs", () => {
+  const { WF, document } = load();
+  const l = list(WF, document, numbers(1000));
+  const r3 = [...l.box.children].find((n) => n.textContent === "r3@3");
+  l.box.dispatchEvent({ type: "dragstart", target: r3 });
+  l.scroll(32 * 500);
+  l.scroll(0);
+  assert.equal(r3.style.position, "", "back in the flow");
+  assert.equal(r3.style.visibility, "");
+  assert.deepEqual(l.rows().slice(0, 5), ["r0@0", "r1@1", "r2@2", "r3@3", "r4@4"], "in its place");
+  l.box.dispatchEvent({ type: "dragend", target: r3 });
+});

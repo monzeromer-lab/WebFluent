@@ -94,6 +94,33 @@
       row.dispose();
       rows.delete(k);
     };
+    // A row being dragged stays in the page while the drag runs: scrolled
+    // out of the window it is parked — taken out of the flow and hidden —
+    // not let go, or the drag would end with its nodes. The drag over, it
+    // is drawn or let go as the window says.
+    let dragged = null;
+    const keyOf = (node) => {
+      for (const [k, row] of rows) {
+        if (nodesNowOf(row).some((n) => n === node || (n.contains && n.contains(node)))) return k;
+      }
+      return null;
+    };
+    const park = (row) => {
+      for (const n of nodesNowOf(row)) {
+        if (n.nodeType !== 1 || n.__wfParked) continue;
+        n.__wfParked = { position: n.style.position, visibility: n.style.visibility };
+        n.style.position = "absolute";
+        n.style.visibility = "hidden";
+      }
+    };
+    const unpark = (row) => {
+      for (const n of nodesNowOf(row)) {
+        if (n.nodeType !== 1 || !n.__wfParked) continue;
+        n.style.position = n.__wfParked.position || "";
+        n.style.visibility = n.__wfParked.visibility || "";
+        delete n.__wfParked;
+      }
+    };
     // A row with no `rowHeight` that grows or shrinks after it is drawn —
     // text that wraps, a font that arrives — is measured again.
     let resized = null;
@@ -131,7 +158,8 @@
       // What left the window, or the list, goes.
       for (const [k, row] of [...rows]) {
         const i = where.get(k);
-        if (i === undefined || i < start || i >= end) drop(k, row);
+        if (i !== undefined && k === dragged && (i < start || i >= end)) park(row);
+        else if (i === undefined || i < start || i >= end) drop(k, row);
       }
       // What is in it is drawn, or told where it is now, in order.
       untracked(() => {
@@ -140,6 +168,7 @@
           const k = keys[i];
           let row = rows.get(k);
           if (row) {
+            unpark(row);
             if (row.item !== items[i]) { row.item = items[i]; row.itemOf.set(items[i]); }
             if (row.index !== i) { row.index = i; row.indexOf.set(i); }
           } else {
@@ -259,6 +288,12 @@
     }
 
     listen(box, "scroll", soon, { passive: true });
+    listen(box, "dragstart", (e) => { dragged = keyOf(e.target); });
+    listen(box, "dragend", () => {
+      const k = dragged;
+      dragged = null;
+      if (k !== null && rows.has(k)) soon();
+    });
     if (observed) {
       // The observer is called after layout and before paint. The size a
       // box is first seen to have — once it is in the page, or shown — is
