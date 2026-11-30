@@ -20,16 +20,41 @@ pub(super) struct Finding {
     pub fix: Option<(String, Plan)>,
 }
 
+/// The component a replacement is a call of: `CodeBlock` of `CodeBlock(…)`,
+/// `Menu` of `Menu(trigger: …)`; none for a function (`toast(…)`).
+pub(super) fn replacement_component(replacement: &str) -> Option<&str> {
+    let end = replacement
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(replacement.len());
+    let word = &replacement[..end];
+    word.starts_with(|c: char| c.is_ascii_uppercase())
+        .then_some(word)
+}
+
 /// The finding for `el`, a call of the built-in `name` that `dep` says is
 /// deprecated. `top` is whether it is written at the top of a page's or a
 /// component's body, where a toast element is drawn once, as a call is.
-pub(super) fn finding(name: &str, dep: &Deprecation, el: &UIElement, top: bool) -> Finding {
+/// `shadowed` is whether the project declares a component of the
+/// replacement's name: a call of that name would draw the project's own,
+/// so no rewrite is offered until it is renamed.
+pub(super) fn finding(
+    name: &str,
+    dep: &Deprecation,
+    el: &UIElement,
+    top: bool,
+    shadowed: bool,
+) -> Finding {
     let old = dep.spelling(name);
     let message = format!(
         "{old} is deprecated since {}: `{}` takes its place, and {old} is removed in 9.0",
         dep.since, dep.replacement
     );
-    let fix = rewrite(name, el, top);
+    let fix = match replacement_component(dep.replacement) {
+        Some(own) if shadowed => Err(format!(
+            "this project declares a component `{own}`, which a call of that name would draw instead: rename it (`My{own}`) and its calls, then rewrite this"
+        )),
+        _ => rewrite(name, el, top).map_err(str::to_string),
+    };
     let mut hint = dep.note.to_string();
     let why = match &fix {
         Ok(_) => "`wf fix --code V13` rewrites it".to_string(),

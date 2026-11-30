@@ -573,7 +573,9 @@ impl Checker<'_, '_> {
             && dep.applies(&el.modifiers)
         {
             let top = self.top.contains(&el.span.start);
-            let found = deprecated::finding(sig.name, dep, el, top);
+            let shadowed = deprecated::replacement_component(dep.replacement)
+                .is_some_and(|own| self.decls.components.contains_key(own));
+            let found = deprecated::finding(sig.name, dep, el, top, shadowed);
             self.warning(span, "V13", found.message, &found.hint);
             if let Some((title, plan)) = found.fix {
                 self.plan_last_warning(title, plan);

@@ -612,6 +612,28 @@ fn v13_a_rewrite_that_is_not_exact_is_not_offered() {
     );
 }
 
+/// A project with a component of the replacement's name: the call would
+/// draw the project's own, so no rewrite is offered, and the hint says to
+/// rename it first. Without one, the same call is rewritten.
+#[test]
+fn v13_is_not_rewritten_to_a_name_the_project_declares() {
+    let own = "component CodeBlock(code: String) {\n    Text(code)\n}\n";
+    let src = format!("{own}{}", page("    Code(\"let x = 1\").block"));
+    let all = findings(&src);
+    let d = all.iter().find(|d| d.code == "V13").expect("a V13");
+    assert!(d.fixes.is_empty(), "{:?}", d.fixes);
+    let hint = d.hint.as_deref().unwrap_or("");
+    assert!(
+        hint.contains("declares a component `CodeBlock`") && hint.contains("MyCodeBlock"),
+        "{hint}"
+    );
+    let plain = findings(&page("    Code(\"let x = 1\").block"));
+    assert!(
+        plain.iter().any(|d| d.code == "V13" && !d.fixes.is_empty()),
+        "{plain:?}"
+    );
+}
+
 // ─── Fix-all ───────────────────────────────────────────────────────────
 
 #[test]
