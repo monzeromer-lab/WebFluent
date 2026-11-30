@@ -67,6 +67,16 @@ test("a dictionary decodes key by key, and Json takes any JSON", () => {
   assert.deepEqual(WF.decode(["d", "n"], [1]), ["err", { at: "$", message: "is a list, not a dictionary" }]);
   assert.deepEqual(WF.decode("j", { a: [1, "x", null, true] }), ["ok", { a: [1, "x", null, true] }]);
   assert.equal(WF.decode("j", { a: () => 1 })[0], "err");
+  // A key whose value is `undefined` is one JSON has not got: a language
+  // server's completion item, `{ label, documentation: undefined }`, is
+  // JSON, as `JSON.stringify` writes it, and so is a list holding one.
+  const item = { label: "color", documentation: undefined };
+  assert.equal(WF.decode("j", item)[0], "ok");
+  assert.equal(WF.decode(["l", "j"], [item, { label: "colour" }])[0], "ok");
+  assert.equal(WF.decode("j", [1, undefined])[0], "ok");
+  // What is not JSON is named where it is, inside the value.
+  assert.deepEqual(WF.decode("j", { a: { b: undefined, c: () => 1 } }), ["err", { at: "$.a.c", message: "is a function, which JSON cannot hold" }]);
+  assert.deepEqual(WF.decode(["l", "j"], [{ n: 1 }, { n: Infinity }]), ["err", { at: "$[1].n", message: "is Infinity, which JSON cannot hold" }]);
 });
 
 test("a JSON value is read by what it is", () => {

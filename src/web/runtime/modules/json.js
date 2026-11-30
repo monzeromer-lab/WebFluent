@@ -13,7 +13,7 @@
     if (shape === "*") return null;
     if (Array.isArray(shape) && shape[0] === "?") return value == null ? null : shapeFault(value, shape[1], at);
     if (value === undefined) return { at, message: "is missing" };
-    if (shape === "j") return isJson(value) ? null : { at, message: "is " + typeof value + ", which JSON cannot hold" };
+    if (shape === "j") return jsonFault(value, at);
     if (value === null) return { at, message: "is null" };
     if (Array.isArray(shape)) {
       const [kind, a, b] = shape;
@@ -62,20 +62,33 @@
     return fault ? fault.at + " " + fault.message : null;
   }
   /// Whether `value` is what JSON can carry.
-  function isJson(value) {
-    if (value === null) return true;
+  /// Where `value` stops being JSON, and what is there, or nothing: the
+  /// place inside it, `$.items[3].run`, not only the value that holds it.
+  function jsonFault(value, at) {
+    if (value === null) return null;
     switch (typeof value) {
       case "string":
       case "boolean":
-        return true;
+        return null;
       case "number":
-        return Number.isFinite(value);
+        return Number.isFinite(value) ? null : { at, message: "is " + value + ", which JSON cannot hold" };
       case "object":
-        return Array.isArray(value)
-          ? value.every(isJson)
-          : Object.values(value).every(isJson);
+        if (Array.isArray(value)) {
+          for (let i = 0; i < value.length; i++) {
+            if (value[i] === undefined) continue;
+            const wrong = jsonFault(value[i], at + "[" + i + "]");
+            if (wrong) return wrong;
+          }
+          return null;
+        }
+        for (const key of Object.keys(value)) {
+          if (value[key] === undefined) continue;
+          const wrong = jsonFault(value[key], at + "." + key);
+          if (wrong) return wrong;
+        }
+        return null;
       default:
-        return false;
+        return { at, message: "is a " + typeof value + ", which JSON cannot hold" };
     }
   }
 
