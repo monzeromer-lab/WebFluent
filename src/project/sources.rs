@@ -120,7 +120,7 @@ pub fn read_project_collecting_via(
                 Err(e) => return Err(e),
             }
         } else {
-            let (program, errors) = crate::syntax::parse_source_recovering(&source, &file_name);
+            let (program, errors) = crate::syntax::parse_source_kept(&source, &file_name);
             parse_errors.extend(errors);
             program
         };

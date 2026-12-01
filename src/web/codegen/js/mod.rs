@@ -111,6 +111,24 @@ pub struct JsOptions {
     pub mangle: bool,
 }
 
+/// What a `match` over `Json` is over in `program`, which only the type
+/// checker knows — asked only of a program that names `Json`, or matches
+/// one of its cases: a dropped value, a worker's answer and
+/// `JSON.parse(…)` are `Json` without the program saying so.
+pub fn json_subjects_of(program: &Program) -> Vec<Expr> {
+    if program.declarations.iter().any(|d| {
+        let text = format!("{d:?}");
+        text.contains("\"Json\"")
+            || ["string", "number", "object", "array", "bool", "null"]
+                .iter()
+                .any(|case| text.contains(&format!("Case(\"{case}\"")))
+    }) {
+        crate::check::sema::types::check(program, &|_| String::new()).json_subjects
+    } else {
+        Vec::new()
+    }
+}
+
 /// JavaScript code generator — compiles the AST to a JS bundle with reactivity and routing.
 #[derive(Debug)]
 #[expect(
@@ -294,6 +312,7 @@ pub struct JsCodegen {
     /// given: its build-time scope and the pages with a sheet of their own.
     given_scope: Option<crate::project::static_eval::Scope>,
     given_sheets: Option<std::collections::BTreeSet<String>>,
+    given_json_subjects: Option<Vec<Expr>>,
     /// The next fresh variable name. Per generator, so two builds of one
     /// program in one process emit identical code.
     next_var: std::cell::Cell<usize>,
@@ -505,6 +524,7 @@ impl JsCodegen {
             page_sheets: std::collections::BTreeSet::new(),
             given_scope: None,
             given_sheets: None,
+            given_json_subjects: None,
             next_var: std::cell::Cell::new(0),
             component_positional: HashMap::new(),
             component_events: HashMap::new(),
@@ -862,6 +882,13 @@ impl JsCodegen {
         self.given_sheets = Some(pages);
     }
 
+    /// What a `match` over `Json` is over in the program the next
+    /// `generate` is given — [`json_subjects_of`] it — when the caller has
+    /// it: a build works it out beside other work.
+    pub fn set_json_subjects(&mut self, subjects: Vec<Expr>) {
+        self.given_json_subjects = Some(subjects);
+    }
+
     /// Enable studio mode and supply the node-identity map. When enabled, each
     /// element's root gets `data-wf-node="<id>"`.
     pub fn set_studio(&mut self, node_ids: NodeMap) {
@@ -1057,21 +1084,11 @@ impl JsCodegen {
             });
         }
 
-        // What a `match` over `Json` is over, which only the type checker
-        // knows — asked only of a program that names `Json`, or matches one
-        // of its cases: a dropped value, a worker's answer and
-        // `JSON.parse(…)` are `Json` without the program saying so.
-        self.json_subjects = if program.declarations.iter().any(|d| {
-            let text = format!("{d:?}");
-            text.contains("\"Json\"")
-                || ["string", "number", "object", "array", "bool", "null"]
-                    .iter()
-                    .any(|case| text.contains(&format!("Case(\"{case}\"")))
-        }) {
-            crate::check::sema::types::check(program, &|_| String::new()).json_subjects
-        } else {
-            Vec::new()
-        };
+        // What a `match` over `Json` is over.
+        self.json_subjects = self
+            .given_json_subjects
+            .take()
+            .unwrap_or_else(|| json_subjects_of(program));
         // The records and enums a type's shape names: what `decode` holds a
         // value to, and a dev build's responses.
         {

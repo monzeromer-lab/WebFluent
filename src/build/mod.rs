@@ -849,149 +849,198 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
     } else {
         HashMap::new()
     };
-
-    // Generate output
-    // `theme.builtin` decides how much of the engine's own design ships. The
-    // build used to call the always-full entry point, so a project that asked
-    // for `structural` still received the baseline it was trying to avoid.
-    let mut tokens = crate::project::themes::resolve_tokens(&program, &config.theme)?;
-    crate::project::themes::apply_motion(&mut tokens, &config.motion);
-    let mut css = generate_css_for(&tokens, config.theme.builtin, &program);
-    if let Some(dark) = crate::project::themes::resolve_dark_tokens(&program, &config.theme)? {
-        css.push_str(&dark_css(&dark));
-    }
-    css.push_str(&project_css);
     // What an inline style cannot say — pseudo-states, media queries — is
     // compiled into the sheet under content-named classes. With `build.split`
     // the rules only one page reaches go to that page's own sheet.
-    let page_sheets = if config.build.split {
-        let split = crate::project::scoped_css::split_rules(&program);
-        css.push_str(&split.shared);
-        split.pages
-    } else {
-        css.push_str(&crate::project::scoped_css::scoped_rules(&program));
-        BTreeMap::default()
-    };
-    // What a pre-rendered image shows until it arrives: a class a page
-    // names, so its policy needs no inline styles.
-    css.push_str(&crate::project::scoped_css::placeholder_rules(&program));
-    let mut js_codegen = JsCodegen::new()
-        .with_options(&crate::web::codegen::JsOptions {
-            ssg: config.build.pre_renders(),
-            dev: options.dev,
-            split_pages: config.build.split,
-            full_runtime: config.build.runtime == crate::project::config::RuntimeMode::Full,
-            offline: config.offline.as_ref().map(|offline| offline.sync),
-            mangle: config.build.minify && !options.dev,
-        })
-        .with_fakes(config.build.fakes.is_some())
-        // What calls into the runtime from outside the bundle: a project's own
-        // scripts, and the custom elements an `elements` build defines after it.
-        .with_external_callers({
-            let mut callers: Vec<String> = scripts.iter().map(|s| s.source.clone()).collect();
-            if config.build.output_type == OutputType::Elements {
-                callers.push(crate::web::codegen::elements::definitions(
-                    &program, &config,
-                ));
-            }
-            callers.join("\n")
-        });
-    if let Some(i18n_config) = &config.i18n {
-        js_codegen.set_i18n(i18n_config.default_locale.clone(), translations.clone());
-    }
-    js_codegen.set_env(config.public_env_values());
-    js_codegen.set_later_scripts(
-        config
-            .meta
-            .scripts
-            .iter()
-            .filter(|s| s.loads_after())
-            .map(|s| {
-                let src = s.src().to_string();
-                let integrity = config.meta.integrity.get(&src).cloned();
-                (src, integrity)
-            })
-            .collect(),
-    );
-    js_codegen.set_consent_scripts(
-        config
-            .meta
-            .scripts
-            .iter()
-            .filter(|s| s.loads_on_consent())
-            .map(|s| {
-                let src = s.src().to_string();
-                let integrity = config.meta.integrity.get(&src).cloned();
-                (src, integrity)
-            })
-            .collect(),
-    );
-    if !config.build.base_path.is_empty() {
-        js_codegen.set_base_path(config.build.base_path.clone());
-    }
-    js_codegen.set_app_schemes(crate::project::config::project::app_schemes(&config));
-    js_codegen.set_site_lang(config.page_lang());
-    // `build.sourcemap`: each declaration's file, as the map's sources name
-    // it (the project's own path, `src/pages/home.wf`).
-    let sourcemap = config.build.sourcemap || options.sourcemap;
-    let map_sources: Vec<String> = if sourcemap {
-        let mut sources: Vec<String> = Vec::new();
-        let mut keys = HashMap::new();
-        for (i, decl) in program.declarations.iter().enumerate() {
-            let (Some(key), Some(file)) = (
-                crate::web::codegen::js::JsCodegen::map_key(decl),
-                declaration_files.get(i),
-            ) else {
-                continue;
-            };
-            let file = file.replace('\\', "/");
-            let index = if let Some(n) = sources.iter().position(|s| *s == file) {
-                n
-            } else {
-                sources.push(file);
-                sources.len() - 1
-            };
-            keys.insert(key, index);
+    let split = config
+        .build
+        .split
+        .then(|| crate::project::scoped_css::split_rules(&program));
+    let split_pages: Vec<String> = split.iter().flat_map(|s| s.pages.keys().cloned()).collect();
+    let studio = options.studio;
+
+    let (
+        css,
+        page_sheets,
+        page_keys,
+        mut js_codegen,
+        sourcemap,
+        map_shared,
+        nodes,
+        program_scope,
+        js,
+    ) = crate::base::platform::scope(|s| -> Result<_> {
+        // What a `match` over `Json` is over takes the type checker over the
+        // whole program, and nothing needs it until the code is generated: it
+        // is worked out beside what comes first.
+        let json_subjects =
+            crate::web::check::deep(s, || crate::web::codegen::js::json_subjects_of(&program));
+        // What a cached build's pages are kept by, worked out beside it too.
+        let page_keys = options
+            .cache
+            .filter(|_| config.build.pre_renders())
+            .map(|_| {
+                crate::web::check::deep(s, || {
+                    let sheets: Vec<&String> = split_pages.iter().collect();
+                    cache::PageKeys::new(&program, &config, &translations, &sheets, studio)
+                })
+            });
+
+        // Generate output
+        // `theme.builtin` decides how much of the engine's own design ships. The
+        // build used to call the always-full entry point, so a project that asked
+        // for `structural` still received the baseline it was trying to avoid.
+        let mut tokens = crate::project::themes::resolve_tokens(&program, &config.theme)?;
+        crate::project::themes::apply_motion(&mut tokens, &config.motion);
+        let mut css = generate_css_for(&tokens, config.theme.builtin, &program);
+        if let Some(dark) = crate::project::themes::resolve_dark_tokens(&program, &config.theme)? {
+            css.push_str(&dark_css(&dark));
         }
-        js_codegen.set_sourcemap(keys);
-        sources
-    } else {
-        Vec::new()
-    };
-    // Their text, through the same `Vfs` (an editor's unsaved buffers too).
-    let map_contents: Vec<Option<String>> = map_sources
-        .iter()
-        .map(|f| vfs.read_to_string(&project_dir.join(f)).ok())
-        .collect();
-    // Written as JSON once, for the bundle's map and every chunk's.
-    let map_shared = crate::web::codegen::sourcemap::Sources::new(&map_sources, &map_contents);
-    // An editor's preview: each element stamped with the id its source has.
-    let nodes = options.studio.then(|| {
-        let files = declaration_files.clone();
-        crate::syntax::node_id::build_node_map_with(&program, &|i| files.get(i).cloned())
-    });
-    if let Some(map) = &nodes {
-        js_codegen.set_studio(map.clone());
-        out.report.borrow_mut().nodes = Some(map.clone());
-    }
-    // The program's part of every page's build-time scope — `env`, the
-    // stores' values, the constants — is the same for all of them: worked
-    // out once rather than twice a page (it was most of what an SSG build
-    // of a project with many pages cost). The bundle draws its static
-    // graphics from the same scope when every value of `env` is public;
-    // otherwise from its own, which reads only those, since what it draws
-    // ships to the browser.
-    let program_scope = crate::project::static_eval::Scope::for_program(&program, &config.env);
-    if config.public_env_values() == config.env {
-        js_codegen.set_static_scope(crate::project::static_eval::Scope::for_page(
-            &program_scope,
-            &[],
-        ));
-    }
-    if config.build.split {
-        js_codegen.set_page_sheets(page_sheets.keys().cloned().collect());
-    }
-    let js = js_codegen.generate(&program);
+        css.push_str(&project_css);
+        let page_sheets = if let Some(split) = split {
+            css.push_str(&split.shared);
+            split.pages
+        } else {
+            css.push_str(&crate::project::scoped_css::scoped_rules(&program));
+            BTreeMap::default()
+        };
+        // What a pre-rendered image shows until it arrives: a class a page
+        // names, so its policy needs no inline styles.
+        css.push_str(&crate::project::scoped_css::placeholder_rules(&program));
+        let mut js_codegen = JsCodegen::new()
+            .with_options(&crate::web::codegen::JsOptions {
+                ssg: config.build.pre_renders(),
+                dev: options.dev,
+                split_pages: config.build.split,
+                full_runtime: config.build.runtime == crate::project::config::RuntimeMode::Full,
+                offline: config.offline.as_ref().map(|offline| offline.sync),
+                mangle: config.build.minify && !options.dev,
+            })
+            .with_fakes(config.build.fakes.is_some())
+            // What calls into the runtime from outside the bundle: a project's own
+            // scripts, and the custom elements an `elements` build defines after it.
+            .with_external_callers({
+                let mut callers: Vec<String> = scripts.iter().map(|s| s.source.clone()).collect();
+                if config.build.output_type == OutputType::Elements {
+                    callers.push(crate::web::codegen::elements::definitions(
+                        &program, &config,
+                    ));
+                }
+                callers.join("\n")
+            });
+        if let Some(i18n_config) = &config.i18n {
+            js_codegen.set_i18n(i18n_config.default_locale.clone(), translations.clone());
+        }
+        js_codegen.set_env(config.public_env_values());
+        js_codegen.set_later_scripts(
+            config
+                .meta
+                .scripts
+                .iter()
+                .filter(|s| s.loads_after())
+                .map(|s| {
+                    let src = s.src().to_string();
+                    let integrity = config.meta.integrity.get(&src).cloned();
+                    (src, integrity)
+                })
+                .collect(),
+        );
+        js_codegen.set_consent_scripts(
+            config
+                .meta
+                .scripts
+                .iter()
+                .filter(|s| s.loads_on_consent())
+                .map(|s| {
+                    let src = s.src().to_string();
+                    let integrity = config.meta.integrity.get(&src).cloned();
+                    (src, integrity)
+                })
+                .collect(),
+        );
+        if !config.build.base_path.is_empty() {
+            js_codegen.set_base_path(config.build.base_path.clone());
+        }
+        js_codegen.set_app_schemes(crate::project::config::project::app_schemes(&config));
+        js_codegen.set_site_lang(config.page_lang());
+        // `build.sourcemap`: each declaration's file, as the map's sources name
+        // it (the project's own path, `src/pages/home.wf`).
+        let sourcemap = config.build.sourcemap || options.sourcemap;
+        let map_sources: Vec<String> = if sourcemap {
+            let mut sources: Vec<String> = Vec::new();
+            let mut keys = HashMap::new();
+            for (i, decl) in program.declarations.iter().enumerate() {
+                let (Some(key), Some(file)) = (
+                    crate::web::codegen::js::JsCodegen::map_key(decl),
+                    declaration_files.get(i),
+                ) else {
+                    continue;
+                };
+                let file = file.replace('\\', "/");
+                let index = if let Some(n) = sources.iter().position(|s| *s == file) {
+                    n
+                } else {
+                    sources.push(file);
+                    sources.len() - 1
+                };
+                keys.insert(key, index);
+            }
+            js_codegen.set_sourcemap(keys);
+            sources
+        } else {
+            Vec::new()
+        };
+        // Their text, through the same `Vfs` (an editor's unsaved buffers too).
+        let map_contents: Vec<Option<String>> = map_sources
+            .iter()
+            .map(|f| vfs.read_to_string(&project_dir.join(f)).ok())
+            .collect();
+        // Written as JSON once, for the bundle's map and every chunk's.
+        let map_shared = crate::web::codegen::sourcemap::Sources::new(&map_sources, &map_contents);
+        // An editor's preview: each element stamped with the id its source has.
+        let nodes = options.studio.then(|| {
+            let files = declaration_files.clone();
+            crate::syntax::node_id::build_node_map_with(&program, &|i| files.get(i).cloned())
+        });
+        if let Some(map) = &nodes {
+            js_codegen.set_studio(map.clone());
+            out.report.borrow_mut().nodes = Some(map.clone());
+        }
+        // The program's part of every page's build-time scope — `env`, the
+        // stores' values, the constants — is the same for all of them: worked
+        // out once rather than twice a page (it was most of what an SSG build
+        // of a project with many pages cost). The bundle draws its static
+        // graphics from the same scope when every value of `env` is public;
+        // otherwise from its own, which reads only those, since what it draws
+        // ships to the browser.
+        let program_scope = match options.cache {
+            Some(cache) => cache.program_scope(&program, &config.env),
+            None => crate::project::static_eval::Scope::for_program(&program, &config.env),
+        };
+        if config.public_env_values() == config.env {
+            js_codegen.set_static_scope(crate::project::static_eval::Scope::for_page(
+                &program_scope,
+                &[],
+            ));
+        }
+        if config.build.split {
+            js_codegen.set_page_sheets(page_sheets.keys().cloned().collect());
+        }
+        js_codegen.set_json_subjects(json_subjects.join().expect("the Json subjects"));
+        let js = js_codegen.generate(&program);
+        let page_keys = page_keys.map(|keys| keys.join().expect("the pages' keys"));
+        Ok((
+            css,
+            page_sheets,
+            page_keys,
+            js_codegen,
+            sourcemap,
+            map_shared,
+            nodes,
+            program_scope,
+            js,
+        ))
+    })?;
 
     // The project as custom elements: one file any framework can load, and
     // a page listing the tags it published. There are no routes, no shell
@@ -1024,7 +1073,7 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
             small
         };
         fs::write(output_dir.join("elements.js"), small)?;
-        fs::write(output_dir.join("styles.css"), shrink(css.clone(), false))?;
+        fs::write(output_dir.join("styles.css"), shrink(css, false))?;
         fs::write(
             output_dir.join("index.html"),
             crate::web::codegen::elements::demo_page(&program, &config, base),
@@ -1076,20 +1125,12 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
             })
             .collect();
         // A page whose inputs are what they were is taken from the cache.
-        let keys = options.cache.map(|_| {
-            let sheets: Vec<&String> = page_sheets.keys().collect();
-            cache::PageKeys::new(&program, &config, &translations, &sheets, options.studio)
-        });
-        let render = |page: &crate::syntax::parser::ast::PageDecl,
-                      route: &str,
-                      params: &dyn std::fmt::Debug,
-                      make: &dyn Fn() -> String|
-         -> String {
-            let (Some(cache), Some(keys)) = (options.cache, &keys) else {
+        let keys = page_keys;
+        let render = |route: &str, key: Option<cache::Key>, make: &dyn Fn() -> String| -> String {
+            let (Some(cache), Some(key)) = (options.cache, key) else {
                 out.report.borrow_mut().pages_rendered += 1;
                 return make();
             };
-            let key = keys.page(page, route, params);
             // A page another route needs rendered waits, as it was painted.
             if options.only_route.is_some_and(|only| only != route)
                 && !cache.holds(key)
@@ -1155,14 +1196,22 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
             out.report.borrow_mut().pages_rendered += jobs.len();
             in_parallel(&jobs, &paint)
         } else {
+            // Each page's key digests the page: worked out side by side.
+            let page_keys: Vec<Option<cache::Key>> = match &keys {
+                Some(keys) => in_parallel(&jobs, &|job: &Paint<'_>| {
+                    Some(match &job.params {
+                        Some(params) => {
+                            let sorted: std::collections::BTreeMap<_, _> = params.iter().collect();
+                            keys.page(job.page, &job.route, &sorted)
+                        }
+                        None => keys.page(job.page, &job.route, &()),
+                    })
+                }),
+                None => vec![None; jobs.len()],
+            };
             jobs.iter()
-                .map(|job| match &job.params {
-                    Some(params) => {
-                        let sorted: std::collections::BTreeMap<_, _> = params.iter().collect();
-                        render(job.page, &job.route, &sorted, &|| paint(job))
-                    }
-                    None => render(job.page, &job.route, &(), &|| paint(job)),
-                })
+                .zip(page_keys)
+                .map(|(job, key)| render(&job.route, key, &|| paint(job)))
                 .collect()
         };
 

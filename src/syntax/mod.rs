@@ -126,6 +126,75 @@ pub fn parse_source(source: &str, file: &str) -> Result<Program> {
 /// parses, and a diagnostic for each mistake — so one typo does not hide the
 /// rest of the file. A file the lexer cannot read, or one in the grammar of
 /// WebFluent 2, is one error and no declarations.
+/// [`parse_source_recovering`], kept: a project is read again on every
+/// build and every check an editor runs, and an edit changes one file of
+/// many. The parse is a function of the text and the file's name alone, so
+/// what is kept is what parsing again gives; the files parsed least
+/// lately are let go once the kept text passes [`KEPT_PARSES_BYTES`].
+pub fn parse_source_kept(source: &str, file: &str) -> (Program, Vec<Diagnostic>) {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    type Parsed = Arc<(Program, Vec<Diagnostic>)>;
+    #[derive(Default)]
+    struct Kept {
+        parses: HashMap<(String, String), (Parsed, u64)>,
+        bytes: usize,
+        tick: u64,
+    }
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let key = (file.to_string(), source.to_string());
+    {
+        let mut kept = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = kept.get_or_insert_with(Kept::default);
+        kept.tick += 1;
+        let tick = kept.tick;
+        if let Some((parsed, used)) = kept.parses.get_mut(&key) {
+            *used = tick;
+            let parsed = Arc::clone(parsed);
+            return (parsed.0.clone(), parsed.1.clone());
+        }
+    }
+    let parsed: Parsed = Arc::new(parse_source_recovering(source, file));
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let kept = kept.get_or_insert_with(Kept::default);
+    kept.tick += 1;
+    let tick = kept.tick;
+    let size = key.0.len() + key.1.len();
+    if kept
+        .parses
+        .insert(key, (Arc::clone(&parsed), tick))
+        .is_none()
+    {
+        kept.bytes += size;
+    }
+    if kept.bytes > KEPT_PARSES_BYTES {
+        // The least lately used go, until half the room is free.
+        let mut by_age: Vec<((String, String), u64)> = kept
+            .parses
+            .iter()
+            .map(|(k, (_, used))| (k.clone(), *used))
+            .collect();
+        by_age.sort_by_key(|(_, used)| *used);
+        for (k, _) in by_age {
+            if kept.bytes <= KEPT_PARSES_BYTES / 2 {
+                break;
+            }
+            kept.bytes -= k.0.len() + k.1.len();
+            kept.parses.remove(&k);
+        }
+    }
+    let (program, errors) = &*parsed;
+    (program.clone(), errors.clone())
+}
+
+/// How much source text [`parse_source_kept`] keeps parsed: a few large
+/// projects' worth.
+pub const KEPT_PARSES_BYTES: usize = 8 << 20;
+
 pub fn parse_source_recovering(source: &str, file: &str) -> (Program, Vec<Diagnostic>) {
     let empty = || Program {
         declarations: Vec::new(),
@@ -241,6 +310,34 @@ pub fn comments(source: &str, file: &str) -> Vec<(usize, usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kept parse is the parse: of the same text, of a file edited and of
+    /// the edit undone, of the same text under another name, and of a
+    /// file that does not parse, with its errors.
+    #[test]
+    fn a_kept_parse_is_what_parsing_again_gives() {
+        let name = format!("src/kept-{}.wf", std::process::id());
+        let texts = [
+            "page P(path: \"/\", title: \"T\", description: \"D\") {\n    Text(\"one\")\n}\n"
+                .to_string(),
+            "page P(path: \"/\", title: \"T\", description: \"D\") {\n    Text(\"two\")\n}\n"
+                .to_string(),
+            "page P(path: \"/\" {\n    Text(\n".to_string(),
+        ];
+        for _ in 0..2 {
+            for text in &texts {
+                for file in [name.as_str(), "src/other.wf"] {
+                    let fresh = parse_source_recovering(text, file);
+                    let kept = parse_source_kept(text, file);
+                    assert_eq!(format!("{kept:?}"), format!("{fresh:?}"), "{file}: {text}");
+                }
+            }
+        }
+        assert!(
+            !parse_source_kept(&texts[2], &name).1.is_empty(),
+            "the errors are kept too"
+        );
+    }
 
     #[test]
     fn the_first_declaration_word_decides_the_dialect() {

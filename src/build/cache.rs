@@ -56,6 +56,8 @@ pub struct BuildCache {
     /// What builds made of a file's text — read back, minified, weighed —
     /// by that text, so a file an edit did not change is not done again.
     derived: Mutex<Derived>,
+    /// The program's build-time scope, by a digest of what it reads.
+    scope: Mutex<Option<(Key, crate::project::static_eval::Scope)>>,
 }
 
 /// What a build makes of a file's text, which [`BuildCache::derived`] keeps.
@@ -199,6 +201,39 @@ impl BuildCache {
         derived.before = std::mem::take(&mut derived.now);
     }
 
+    /// `Scope::for_program(program, env)`, as the build before worked it
+    /// out when what it reads — every store and constant, in order, and
+    /// `env` — is what it was.
+    pub(crate) fn program_scope(
+        &self,
+        program: &Program,
+        env: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> crate::project::static_eval::Scope {
+        let mut d = Digest::new();
+        d.part(&COMPILER);
+        d.part(env);
+        for decl in &program.declarations {
+            match decl {
+                Declaration::Store(store) => d.part(store),
+                Declaration::Const(c) => d.part(c),
+                _ => {}
+            }
+        }
+        let key = d.key();
+        let mut kept = self
+            .scope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, scope)) = &*kept
+            && *at == key
+        {
+            return scope.clone();
+        }
+        let scope = crate::project::static_eval::Scope::for_program(program, env);
+        *kept = Some((key, scope.clone()));
+        scope
+    }
+
     /// Whether a page made from `key` is kept, in memory or on disk.
     pub(crate) fn holds(&self, key: Key) -> bool {
         self.pages
@@ -286,29 +321,43 @@ impl Key {
 
 /// A `fmt::Write` that digests what is written to it, and keeps every
 /// string it saw written in quotes — the names a `Debug` form mentions.
+///
+/// A `Debug` form arrives a few bytes at a time, and a program's runs to
+/// megabytes: it is gathered into blocks, each hashed whole and read for
+/// its quotes a byte at a time (a quote and a backslash are never part of
+/// a longer character).
 struct Digest {
-    fnv: u64,
+    /// Two hashes of the same bytes: `SipHash`, and a multiply-and-shift
+    /// over each eight bytes.
     sip: DefaultHasher,
+    mix: u64,
+    /// The bytes not hashed yet.
+    block: Vec<u8>,
     quoted: HashSet<String>,
     in_string: bool,
     escaped: bool,
-    current: String,
+    current: Vec<u8>,
 }
+
+/// How many bytes a [`Digest`] gathers before it hashes them.
+const DIGEST_BLOCK: usize = 1 << 16;
 
 impl Digest {
     fn new() -> Self {
         Self {
-            fnv: 0xcbf2_9ce4_8422_2325,
             sip: DefaultHasher::new(),
+            mix: 0xcbf2_9ce4_8422_2325,
+            block: Vec::with_capacity(DIGEST_BLOCK),
             quoted: HashSet::new(),
             in_string: false,
             escaped: false,
-            current: String::new(),
+            current: Vec::new(),
         }
     }
 
-    fn key(&self) -> Key {
-        Key((u128::from(self.fnv) << 64) | u128::from(self.sip.finish()))
+    fn key(&mut self) -> Key {
+        self.flush(true);
+        Key((u128::from(self.mix) << 64) | u128::from(self.sip.finish()))
     }
 
     /// Something whole, kept apart from what follows it.
@@ -316,32 +365,84 @@ impl Digest {
         let _ = write!(self, "{value:?}");
         let _ = self.write_str("\u{0}");
     }
+
+    /// Hash what is gathered, and read its quotes: every whole block, and
+    /// with `all` the rest. A block is always [`DIGEST_BLOCK`] bytes but the
+    /// last, so the key is the bytes' and not how they were written.
+    fn flush(&mut self, all: bool) {
+        let block = std::mem::take(&mut self.block);
+        let whole = if all {
+            block.len()
+        } else {
+            block.len() - block.len() % DIGEST_BLOCK
+        };
+        for chunk in block[..whole].chunks(DIGEST_BLOCK) {
+            self.hash(chunk);
+        }
+        self.block = block;
+        self.block.drain(..whole);
+    }
+
+    fn hash(&mut self, chunk: &[u8]) {
+        self.sip.write(chunk);
+        // The length first, so a short last block differs from its padding.
+        self.mix = mix(self.mix, chunk.len() as u64);
+        let (words, rest) = chunk.as_chunks::<8>();
+        for word in words {
+            self.mix = mix(self.mix, u64::from_le_bytes(*word));
+        }
+        let mut last = [0u8; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        self.mix = mix(self.mix, u64::from_le_bytes(last));
+        self.read_quotes(chunk);
+    }
+
+    fn read_quotes(&mut self, bytes: &[u8]) {
+        let mut at = 0;
+        while at < bytes.len() {
+            if !self.in_string {
+                match bytes[at..].iter().position(|&b| b == b'"') {
+                    Some(n) => {
+                        self.in_string = true;
+                        self.current.clear();
+                        at += n + 1;
+                    }
+                    None => return,
+                }
+            } else if self.escaped {
+                self.current.push(bytes[at]);
+                self.escaped = false;
+                at += 1;
+            } else {
+                let Some(n) = bytes[at..].iter().position(|&b| b == b'"' || b == b'\\') else {
+                    self.current.extend_from_slice(&bytes[at..]);
+                    return;
+                };
+                self.current.extend_from_slice(&bytes[at..at + n]);
+                if bytes[at + n] == b'\\' {
+                    self.escaped = true;
+                } else {
+                    self.in_string = false;
+                    let name = String::from_utf8_lossy(&self.current).into_owned();
+                    self.quoted.insert(name);
+                }
+                at += n + 1;
+            }
+        }
+    }
+}
+
+/// One step of [`Digest`]'s second hash.
+fn mix(state: u64, word: u64) -> u64 {
+    let x = (state ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x ^ (x >> 29)
 }
 
 impl fmt::Write for Digest {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        for b in s.bytes() {
-            self.fnv ^= u64::from(b);
-            self.fnv = self.fnv.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        self.sip.write(s.as_bytes());
-        for c in s.chars() {
-            if !self.in_string {
-                if c == '"' {
-                    self.in_string = true;
-                    self.current.clear();
-                }
-            } else if self.escaped {
-                self.current.push(c);
-                self.escaped = false;
-            } else if c == '\\' {
-                self.escaped = true;
-            } else if c == '"' {
-                self.in_string = false;
-                self.quoted.insert(std::mem::take(&mut self.current));
-            } else {
-                self.current.push(c);
-            }
+        self.block.extend_from_slice(s.as_bytes());
+        if self.block.len() >= DIGEST_BLOCK {
+            self.flush(false);
         }
         Ok(())
     }
@@ -351,7 +452,8 @@ impl fmt::Write for Digest {
 fn digest(value: &dyn Debug) -> (Key, HashSet<String>) {
     let mut d = Digest::new();
     d.part(value);
-    (d.key(), d.quoted)
+    let key = d.key();
+    (key, d.quoted)
 }
 
 /// The config as a page reads it, in an order that does not change between
@@ -479,5 +581,56 @@ impl PageKeys {
             d.part(&(&name, self.components[&name].0));
         }
         d.key()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digested(pieces: &[&str]) -> (Key, HashSet<String>) {
+        let mut d = Digest::new();
+        for piece in pieces {
+            let _ = d.write_str(piece);
+        }
+        let key = d.key();
+        (key, d.quoted)
+    }
+
+    /// The key and the names are the bytes', however they were written:
+    /// in one piece, a byte at a time, or cut across a block.
+    #[test]
+    fn a_digest_is_of_the_bytes_and_not_their_pieces() {
+        let filler = "x".repeat(DIGEST_BLOCK - 3);
+        let text =
+            format!("{filler}Name(\"Héro\") Call(\"say \\\"hi\\\"\", \"two\") {filler}\"last\"");
+        let whole = digested(&[&text]);
+        let bytes: Vec<String> = text.chars().map(String::from).collect();
+        let one_by_one = digested(&bytes.iter().map(String::as_str).collect::<Vec<_>>());
+        let (a, b) = text.split_at(DIGEST_BLOCK + 2);
+        let cut = digested(&[a, b]);
+        assert_eq!(whole, one_by_one);
+        assert_eq!(whole, cut);
+        let want: HashSet<String> = ["Héro", "say \"hi\"", "two", "last"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(whole.1, want);
+    }
+
+    /// A byte changed anywhere, or one more, is another key.
+    #[test]
+    fn a_digest_tells_texts_apart() {
+        let base = "a".repeat(DIGEST_BLOCK * 2 + 5);
+        let key = digested(&[&base]).0;
+        for at in [0, 7, DIGEST_BLOCK - 1, DIGEST_BLOCK, base.len() - 1] {
+            let mut changed = base.clone().into_bytes();
+            changed[at] = b'b';
+            let changed = String::from_utf8(changed).unwrap();
+            assert_ne!(digested(&[&changed]).0, key, "a byte at {at}");
+        }
+        assert_ne!(digested(&[&base, "a"]).0, key, "one more");
+        assert_ne!(digested(&[&base, "\u{0}"]).0, key, "a zero more");
+        assert_ne!(digested(&[""]).0, digested(&["\u{0}"]).0);
     }
 }

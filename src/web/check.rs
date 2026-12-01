@@ -24,7 +24,7 @@ const CHECK_STACK: usize = 16 * 1024 * 1024;
 
 /// Run one check on a thread of its own, with [`CHECK_STACK`].
 #[cfg(not(target_arch = "wasm32"))]
-fn deep<'scope, T: Send + 'scope>(
+pub(crate) fn deep<'scope, T: Send + 'scope>(
     s: &'scope std::thread::Scope<'scope, '_>,
     body: impl FnOnce() -> T + Send + 'scope,
 ) -> std::thread::ScopedJoinHandle<'scope, T> {
@@ -36,7 +36,7 @@ fn deep<'scope, T: Send + 'scope>(
 
 /// Without threads, the check runs here and now.
 #[cfg(target_arch = "wasm32")]
-fn deep<T>(
+pub(crate) fn deep<T>(
     s: &crate::base::platform::Scope,
     body: impl FnOnce() -> T,
 ) -> crate::base::platform::Ran<T> {
