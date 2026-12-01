@@ -40,7 +40,7 @@ impl JsCodegen {
         let root_classes = self.class_attr(name, ui);
         // A real `<dialog>`: the browser then traps focus inside it, makes the
         // rest of the page inert, closes on Escape and exposes `aria-modal`.
-        let title_id = format!("wf-dlg-{}", var.trim_start_matches("_e"));
+        let title_id = format!("wf-dlg-{}", self.id_part(var));
         let mut labelled = if title.is_some() {
             format!(", \"aria-labelledby\": \"{title_id}\"")
         } else {
@@ -145,7 +145,7 @@ impl JsCodegen {
         let body_var = self.fresh_var();
         // An alert dialog's body is read out with its title.
         let described = if name == "AlertDialog" {
-            let body_id = format!("wf-dlg-{}-body", var.trim_start_matches("_e"));
+            let body_id = format!("wf-dlg-{}-body", self.id_part(var));
             self.emit_line(&format!(
                 "{var}.setAttribute(\"aria-describedby\", \"{body_id}\");"
             ));

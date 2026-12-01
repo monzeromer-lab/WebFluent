@@ -41,7 +41,9 @@ struct Segment {
 /// The file without its markers, and its source map, as JSON: `file` is the
 /// generated file's name, `sources` the source paths as the map names them,
 /// and `contents` each one's text, so a browser's tools can show it (none
-/// where it could not be read).
+/// where it could not be read). The map carries the text of the sources its
+/// own code came from, and `null` for the rest: a page's chunk would
+/// otherwise carry the whole project.
 ///
 /// # Panics
 ///
@@ -56,13 +58,12 @@ pub fn extract(
 }
 
 /// What every map of one build says the same: its sources and their text,
-/// written as JSON once. A build with a map for the bundle and one for each
-/// page's chunk wrote every source's text into each of them; written once
-/// here, each map takes it as it is.
+/// written as JSON once, which each map takes as it is.
 #[derive(Clone, Debug)]
 pub struct Sources {
     sources: String,
-    contents: String,
+    /// Each source's text as a JSON string, or `null`.
+    contents: Vec<String>,
 }
 
 impl Sources {
@@ -71,8 +72,26 @@ impl Sources {
     pub fn new(sources: &[String], contents: &[Option<String>]) -> Self {
         Self {
             sources: serde_json::to_string(sources).unwrap_or_else(|_| "[]".to_string()),
-            contents: serde_json::to_string(contents).unwrap_or_else(|_| "[]".to_string()),
+            contents: contents
+                .iter()
+                .map(|c| serde_json::to_string(c).unwrap_or_else(|_| "null".to_string()))
+                .collect(),
         }
+    }
+
+    /// `sourcesContent`: the text of each source `used` names, `null` for
+    /// the rest.
+    fn contents(&self, used: &std::collections::BTreeSet<u32>) -> String {
+        let mut out = String::from("[");
+        for (i, text) in self.contents.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let used = u32::try_from(i).is_ok_and(|i| used.contains(&i));
+            out.push_str(if used { text } else { "null" });
+        }
+        out.push(']');
+        out
     }
 }
 
@@ -122,6 +141,11 @@ pub fn extract_with(js: &str, file: &str, shared: &Sources) -> (String, String) 
         rest = &body[end + 2..];
     }
     code.push_str(rest);
+    let used: std::collections::BTreeSet<u32> = lines
+        .iter()
+        .flatten()
+        .filter_map(|s| s.from.map(|(source, _, _)| source))
+        .collect();
     let map = serde_json::json!({
         "version": 3,
         "file": file,
@@ -134,7 +158,7 @@ pub fn extract_with(js: &str, file: &str, shared: &Sources) -> (String, String) 
     .replacen(&serde_json::json!(SOURCES).to_string(), &shared.sources, 1)
     .replacen(
         &serde_json::json!(CONTENTS).to_string(),
-        &shared.contents,
+        &shared.contents(&used),
         1,
     );
     (code, map)
@@ -362,6 +386,40 @@ mod tests {
         // One `Sources` serves every map of a build.
         let shared = Sources::new(&sources, &contents);
         assert_eq!(extract_with(&js, "app.js", &shared), (code, map));
+    }
+
+    #[test]
+    fn a_map_carries_the_text_of_the_sources_its_code_came_from() {
+        let sources = vec![
+            "src/pages/a.wf".to_string(),
+            "src/pages/b.wf".to_string(),
+            "src/c.wf".to_string(),
+        ];
+        let contents = vec![
+            Some("A".to_string()),
+            Some("B".to_string()),
+            Some("C".to_string()),
+        ];
+        let shared = Sources::new(&sources, &contents);
+        let js = format!(
+            "a();{}b();
+{}c();{}",
+            marker(1, 1, 1),
+            marker(2, 4, 2),
+            end_marker()
+        );
+        let (_, map) = extract_with(&js, "pages/B.js", &shared);
+        let map: serde_json::Value = serde_json::from_str(&map).unwrap();
+        // Every source is named, so the indices the mappings use are the
+        // build's; only those they use carry their text.
+        assert_eq!(map["sources"], serde_json::json!(sources));
+        assert_eq!(map["sourcesContent"], serde_json::json!([null, "B", "C"]));
+        let (_, none) = extract_with("a();", "pages/A.js", &shared);
+        let none: serde_json::Value = serde_json::from_str(&none).unwrap();
+        assert_eq!(
+            none["sourcesContent"],
+            serde_json::json!([null, null, null])
+        );
     }
 
     #[test]

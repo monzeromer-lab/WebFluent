@@ -148,16 +148,22 @@ fn an_edit_anywhere_builds_the_same_for_an_editors_preview() {
     edits_agree(&tutorial("medium-field-notes", "editor"), true);
 }
 
-/// The same over any project — Halyard, `site/` — too slow for every run:
+/// The same over any project — Halyard, `site/` — as a site and as an
+/// editor's preview; too slow for every run:
 /// `WF_BUILD_CACHE_PROJECT=<dir> cargo test --release --test it -- build_cache:: --ignored`.
 #[test]
 #[ignore]
 fn an_edit_anywhere_in_a_named_project_builds_the_same() {
     let from = PathBuf::from(std::env::var("WF_BUILD_CACHE_PROJECT").expect("a project to try"));
-    let dir = std::env::temp_dir().join(format!("wf-build-cache-named-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    copy(&from, &dir);
-    edits_agree(&dir, false);
+    for editor in [false, true] {
+        let dir = std::env::temp_dir().join(format!(
+            "wf-build-cache-named-{}-{editor}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        copy(&from, &dir);
+        edits_agree(&dir, editor);
+    }
 }
 
 fn edits_agree(project: &PathBuf, editor: bool) {

@@ -440,6 +440,9 @@ pub struct Confined<'a> {
     /// The root, resolved: `None` where it is not on a disk.
     real_root: Option<PathBuf>,
     skipped: std::sync::Mutex<BTreeMap<PathBuf, &'static str>>,
+    /// The paths found to be there and inside the root, resolved: under
+    /// one, a name that is not a link is inside too.
+    inside: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 impl std::fmt::Debug for Confined<'_> {
@@ -459,6 +462,7 @@ impl<'a> Confined<'a> {
             root: root.to_path_buf(),
             real_root: inner.canonical(root),
             skipped: std::sync::Mutex::default(),
+            inside: std::sync::Mutex::default(),
         }
     }
 
@@ -491,10 +495,25 @@ impl<'a> Confined<'a> {
         let Some(root) = &self.real_root else {
             return false;
         };
+        // A walk asks of every entry: under a directory already found
+        // inside, an entry that is not a link resolves to that directory's
+        // place and its own name, so it is inside without resolving every
+        // part of its path again.
+        if let (Some(parent), Some(std::path::Component::Normal(_))) =
+            (path.parent(), path.components().next_back())
+            && self.inside().contains(parent)
+            && !self.inner.is_link(path)
+        {
+            return false;
+        }
         let mut at = path.to_path_buf();
         loop {
             if let Some(real) = self.inner.canonical(&at) {
-                return !real.starts_with(root);
+                let inside = real.starts_with(root);
+                if inside {
+                    self.inside().insert(at);
+                }
+                return !inside;
             }
             if self.inner.is_link(&at) {
                 // A link to nothing: whatever it names is not the project's.
@@ -504,6 +523,12 @@ impl<'a> Confined<'a> {
                 return false;
             }
         }
+    }
+
+    fn inside(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<PathBuf>> {
+        self.inside
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether a walk may go on into `entry`, read from a directory.

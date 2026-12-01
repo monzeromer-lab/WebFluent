@@ -859,6 +859,33 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
     let split_pages: Vec<String> = split.iter().flat_map(|s| s.pages.keys().cloned()).collect();
     let studio = options.studio;
 
+    // `build.sourcemap`: each declaration's file, as the map's sources name
+    // it (the project's own path, `src/pages/home.wf`).
+    let sourcemap = config.build.sourcemap || options.sourcemap;
+    let (map_keys, map_sources) = if sourcemap {
+        let mut sources: Vec<String> = Vec::new();
+        let mut keys = HashMap::new();
+        for (i, decl) in program.declarations.iter().enumerate() {
+            let (Some(key), Some(file)) = (
+                crate::web::codegen::js::JsCodegen::map_key(decl),
+                declaration_files.get(i),
+            ) else {
+                continue;
+            };
+            let file = file.replace('\\', "/");
+            let index = if let Some(n) = sources.iter().position(|s| *s == file) {
+                n
+            } else {
+                sources.push(file);
+                sources.len() - 1
+            };
+            keys.insert(key, index);
+        }
+        (Some(keys), sources)
+    } else {
+        (None, Vec::new())
+    };
+    let map_index = map_keys.clone().unwrap_or_default();
     let (
         css,
         page_sheets,
@@ -875,16 +902,31 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
         // is worked out beside what comes first.
         let json_subjects =
             crate::web::check::deep(s, || crate::web::codegen::js::json_subjects_of(&program));
-        // What a cached build's pages are kept by, worked out beside it too.
-        let page_keys = options
-            .cache
-            .filter(|_| config.build.pre_renders())
-            .map(|_| {
-                crate::web::check::deep(s, || {
-                    let sheets: Vec<&String> = split_pages.iter().collect();
-                    cache::PageKeys::new(&program, &config, &translations, &sheets, studio)
+        // The sources' text, through the same `Vfs` (an editor's unsaved
+        // buffers too), written as JSON once for the bundle's map and every
+        // chunk's; and an editor's preview's node ids: each beside the rest.
+        let map_shared = crate::web::check::deep(s, || {
+            let contents: Vec<Option<String>> = map_sources
+                .iter()
+                .map(|f| vfs.read_to_string(&project_dir.join(f)).ok())
+                .collect();
+            crate::web::codegen::sourcemap::Sources::new(&map_sources, &contents)
+        });
+        let nodes = options.studio.then(|| {
+            crate::web::check::deep(s, || {
+                crate::syntax::node_id::build_node_map_with(&program, &|i| {
+                    declaration_files.get(i).cloned()
                 })
-            });
+            })
+        });
+        // What a cached build's pages — their code, and their paint — are
+        // kept by, worked out beside it too.
+        let page_keys = options.cache.map(|_| {
+            crate::web::check::deep(s, || {
+                let sheets: Vec<&String> = split_pages.iter().collect();
+                cache::PageKeys::new(&program, &config, &translations, &sheets, studio)
+            })
+        });
 
         // Generate output
         // `theme.builtin` decides how much of the engine's own design ships. The
@@ -963,45 +1005,11 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
         }
         js_codegen.set_app_schemes(crate::project::config::project::app_schemes(&config));
         js_codegen.set_site_lang(config.page_lang());
-        // `build.sourcemap`: each declaration's file, as the map's sources name
-        // it (the project's own path, `src/pages/home.wf`).
-        let sourcemap = config.build.sourcemap || options.sourcemap;
-        let map_sources: Vec<String> = if sourcemap {
-            let mut sources: Vec<String> = Vec::new();
-            let mut keys = HashMap::new();
-            for (i, decl) in program.declarations.iter().enumerate() {
-                let (Some(key), Some(file)) = (
-                    crate::web::codegen::js::JsCodegen::map_key(decl),
-                    declaration_files.get(i),
-                ) else {
-                    continue;
-                };
-                let file = file.replace('\\', "/");
-                let index = if let Some(n) = sources.iter().position(|s| *s == file) {
-                    n
-                } else {
-                    sources.push(file);
-                    sources.len() - 1
-                };
-                keys.insert(key, index);
-            }
-            js_codegen.set_sourcemap(keys);
-            sources
-        } else {
-            Vec::new()
-        };
-        // Their text, through the same `Vfs` (an editor's unsaved buffers too).
-        let map_contents: Vec<Option<String>> = map_sources
-            .iter()
-            .map(|f| vfs.read_to_string(&project_dir.join(f)).ok())
-            .collect();
-        // Written as JSON once, for the bundle's map and every chunk's.
-        let map_shared = crate::web::codegen::sourcemap::Sources::new(&map_sources, &map_contents);
-        // An editor's preview: each element stamped with the id its source has.
-        let nodes = options.studio.then(|| {
-            let files = declaration_files.clone();
-            crate::syntax::node_id::build_node_map_with(&program, &|i| files.get(i).cloned())
-        });
+        if let Some(keys) = &map_keys {
+            js_codegen.set_sourcemap(keys.clone());
+        }
+        let map_shared = map_shared.join().expect("the sources' text");
+        let nodes = nodes.map(|nodes| nodes.join().expect("the node map"));
         if let Some(map) = &nodes {
             js_codegen.set_studio(map.clone());
             out.report.borrow_mut().nodes = Some(map.clone());
@@ -1026,9 +1034,34 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
         if config.build.split {
             js_codegen.set_page_sheets(page_sheets.keys().cloned().collect());
         }
-        js_codegen.set_json_subjects(json_subjects.join().expect("the Json subjects"));
-        let js = js_codegen.generate(&program);
+        let json_subjects = json_subjects.join().expect("the Json subjects");
         let page_keys = page_keys.map(|keys| keys.join().expect("the pages' keys"));
+        // A page's or a component's code is what an earlier build generated
+        // for it when nothing it reads has changed: beside what a paint
+        // reads, how the bundle is built, the file its source map names,
+        // and what the program's `match`es over `Json` are.
+        if let (Some(cache), Some(keys)) = (options.cache, &page_keys) {
+            let mangle = config.build.minify && !options.dev;
+            let code_keys = program
+                .declarations
+                .iter()
+                .filter_map(|d| match d {
+                    Declaration::Page(p) => Some(format!("page:{}", p.name)),
+                    Declaration::Component(c) => Some(format!("component:{}", c.name)),
+                    _ => None,
+                })
+                .filter_map(|name| {
+                    let with = (options.dev, mangle, map_index.get(&name), &json_subjects);
+                    let key = keys.code(&name, &with)?;
+                    Some((name, key.raw()))
+                })
+                .collect();
+            js_codegen.keep_code(code_keys, cache.kept_code());
+        }
+        js_codegen.set_json_subjects(json_subjects);
+        let js = js_codegen.generate(&program);
+        // The paint is kept only for a build that pre-renders.
+        let page_keys = page_keys.filter(|_| config.build.pre_renders());
         Ok((
             css,
             page_sheets,

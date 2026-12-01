@@ -45,7 +45,7 @@ impl JsCodegen {
         self.emit_line(&format!(
             "const {nav_var} = WF.el(\"div\", {{ className: \"wf-tabs__nav\", role: \"tablist\"{orientation}{label} }});"
         ));
-        let group = var.trim_start_matches("_e").to_string();
+        let group = self.id_part(var);
 
         // Collect tab pages
         let tab_pages: Vec<&UIElement> = ui
@@ -197,7 +197,7 @@ impl JsCodegen {
     }
 
     pub(in super::super) fn emit_sidebar(&mut self, var: &str, ui: &UIElement, parent: &str) {
-        let sidebar_id = var.trim_start_matches("_e").to_string();
+        let sidebar_id = self.id_part(var);
         // The panel is named by its own id, which the toggle below points
         // at — the author's `id:`, when there is one, in place of the one
         // made for it.

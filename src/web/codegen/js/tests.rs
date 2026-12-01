@@ -511,7 +511,7 @@ fn a_declared_event_is_emitted_to_the_handler_the_caller_passed() {
     );
     assert!(out.contains("trailing: () => {"), "{out}");
     assert!(
-        out.contains("WF.onRoot(_e2, \"mouseenter\", (event) => { console.log(\"in\"); });"),
+        out.contains("WF.onRoot(_e0, \"mouseenter\", (event) => { console.log(\"in\"); });"),
         "{out}"
     );
 }
@@ -1672,4 +1672,104 @@ fn a_helper_called_through_optional_chaining_is_the_runtimes() {
     assert!(!out.contains("?.first()"), "{out}");
     // A method JavaScript has keeps its own `?.`.
     assert!(out.contains("?.map("), "{out}");
+}
+
+/// The function the page `name` compiles to, out of the bundle.
+fn page_function<'a>(js: &'a str, name: &str) -> &'a str {
+    let start = js
+        .find(&format!("function Page_{name}(params) {{"))
+        .unwrap_or_else(|| panic!("Page_{name} in {js}"));
+    let end = start + js[start..].find("\n}\n").expect("its end") + 3;
+    &js[start..end]
+}
+
+const HOME: &str = "page Home(path: \"/\") {\n    state open = false\n    Dialog(visible: open, title: \"Sure?\") { Text(\"d\") }\n    Tabs { TabPage(\"A\") { Text(\"a\") } }\n    Sidebar { Text(\"s\") }\n}\n";
+
+#[test]
+fn a_page_compiles_the_same_whatever_comes_before_it() {
+    let alone = compile(HOME);
+    let after = compile(&format!(
+        "component Busy {{\n    state open = false\n    Dialog(visible: open, title: \"t\") {{ Text(\"y\") }}\n    Tabs {{ TabPage(\"B\") {{ Text(\"b\") }} }}\n}}\npage Other(path: \"/o\") {{\n    Busy()\n    Sidebar {{ Text(\"o\") }}\n}}\n{HOME}"
+    ));
+    let home = page_function(&alone, "Home");
+    assert_eq!(home, page_function(&after, "Home"));
+    // Its names start again at 0, and the ids made from them name the
+    // page: what the shell or a component draws beside it, numbered from
+    // the same 0, cannot share one.
+    assert!(home.contains("const _e0 ="), "{home}");
+    for id in ["\"wf-dlg-Home-", "\"wf-tab-Home-", "\"wf-sidebar-Home-"] {
+        assert!(home.contains(id), "{id} in {home}");
+    }
+    let busy = &after[after.find("function Component_Busy").expect("Busy")..];
+    assert!(
+        busy.contains("\"wf-dlg-") && !busy.contains("\"wf-dlg-Busy-"),
+        "{busy}"
+    );
+}
+
+#[test]
+fn a_page_s_kept_code_is_the_code_under_its_key() {
+    let program = |src: &str| {
+        crate::check::sema::lower(crate::syntax::parse_source(src, "<t>").expect("parse"))
+    };
+    let kept = KeptCode::default();
+    let build = |src: &str, key: u128| {
+        let mut generator = JsCodegen::new();
+        generator.keep_code(
+            HashMap::from([("page:Home".to_string(), key)]),
+            kept.clone(),
+        );
+        let js = generator.generate(&program(src));
+        kept.finish();
+        js
+    };
+    let first = build(HOME, 1);
+    assert_eq!(first, compile(HOME), "generated as it always is");
+    // Under the same key, the page is what was kept, whatever the source
+    // now says: the key is the build's word that nothing it reads changed.
+    let edited = HOME.replace("Text(\"d\")", "Text(\"edited\")");
+    let reused = build(&edited, 1);
+    assert_eq!(
+        page_function(&reused, "Home"),
+        page_function(&first, "Home")
+    );
+    // Under another, it is generated again, and kept from then on.
+    let again = build(&edited, 2);
+    assert!(page_function(&again, "Home").contains("edited"));
+    assert_eq!(again, compile(&edited));
+    // The build under 2 did not ask for 1, so what was under it is gone:
+    // under 1 again, the page is generated anew.
+    assert!(page_function(&build(&edited, 1), "Home").contains("edited"));
+}
+
+#[test]
+fn a_page_s_kept_code_follows_a_source_map_s_marks() {
+    // A page's first line carries the mark the declaration before it
+    // left; it is written outside what is kept, so a kept page lands
+    // after it as the page generated then would have.
+    let src = format!("store Counter {{\n    state n = 0\n}}\n{HOME}");
+    let program =
+        crate::check::sema::lower(crate::syntax::parse_source(&src, "<t>").expect("parse"));
+    let files = HashMap::from([
+        ("store:Counter".to_string(), 0usize),
+        ("page:Home".to_string(), 0usize),
+    ]);
+    let kept = KeptCode::default();
+    let build = || {
+        let mut generator = JsCodegen::new();
+        generator.set_sourcemap(files.clone());
+        generator.keep_code(
+            HashMap::from([
+                ("page:Home".to_string(), 7),
+                ("component:Busy".to_string(), 8),
+            ]),
+            kept.clone(),
+        );
+        generator.generate(&program)
+    };
+    let mut plain = JsCodegen::new();
+    plain.set_sourcemap(files.clone());
+    let expected = plain.generate(&program);
+    assert_eq!(build(), expected);
+    assert_eq!(build(), expected, "taken from what was kept");
 }

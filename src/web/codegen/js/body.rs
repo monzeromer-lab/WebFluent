@@ -191,6 +191,7 @@ impl JsCodegen {
 
     pub(super) fn emit_component(&mut self, comp: &ComponentDecl) {
         self.body = BodyState::default();
+        self.body.names_of = Some(format!("c-{}", js_component(&comp.name)));
         self.node_owner.clone_from(&comp.name);
         let params: Vec<String> = comp.props.iter().map(|p| p.name.clone()).collect();
         // Set current props so emit_expr treats them as plain variables, not signals
@@ -269,6 +270,7 @@ impl JsCodegen {
 
     pub(super) fn emit_page(&mut self, page: &PageDecl) {
         self.body = BodyState::default();
+        self.body.names_of = Some(page.name.clone());
         self.node_owner.clone_from(&page.name);
         let start = self.output.len();
         self.emit_line(&format!("function Page_{}(params) {{", page.name));

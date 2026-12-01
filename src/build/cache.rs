@@ -58,6 +58,8 @@ pub struct BuildCache {
     derived: Mutex<Derived>,
     /// The program's build-time scope, by a digest of what it reads.
     scope: Mutex<Option<(Key, crate::project::static_eval::Scope)>>,
+    /// Each page's and component's generated code, by [`PageKeys::code`].
+    code: crate::web::codegen::js::KeptCode,
 }
 
 /// What a build makes of a file's text, which [`BuildCache::derived`] keeps.
@@ -199,6 +201,13 @@ impl BuildCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         derived.before = std::mem::take(&mut derived.now);
+        self.code.finish();
+    }
+
+    /// The pages' and components' generated code, which the generator
+    /// keeps and reads.
+    pub(crate) fn kept_code(&self) -> crate::web::codegen::js::KeptCode {
+        self.code.clone()
     }
 
     /// `Scope::for_program(program, env)`, as the build before worked it
@@ -314,6 +323,10 @@ impl BuildCache {
 pub(crate) struct Key(u128);
 
 impl Key {
+    pub(crate) fn raw(self) -> u128 {
+        self.0
+    }
+
     fn hex(self) -> String {
         format!("{:032x}", self.0)
     }
@@ -496,6 +509,8 @@ pub(crate) struct PageKeys {
     shared: Key,
     /// Each component's digest and the names it mentions.
     components: HashMap<String, (Key, HashSet<String>)>,
+    /// Each page's, likewise.
+    pages: HashMap<String, (Key, HashSet<String>)>,
 }
 
 impl PageKeys {
@@ -506,12 +521,17 @@ impl PageKeys {
         page_sheets: &[&String],
         studio: bool,
     ) -> Self {
-        let mut components = HashMap::new();
-        for decl in &program.declarations {
-            if let Declaration::Component(c) = decl {
-                components.insert(c.name.clone(), digest(c));
-            }
-        }
+        // Each declaration's digest, on every core: what the keys are made
+        // of is each one's, in the program's order.
+        let digests = super::in_parallel(&program.declarations, &|decl| match decl {
+            Declaration::Page(page) => (digest(page), Some(digest(&header(page)).0)),
+            other => (digest(other), None),
+        });
+        let mut keys = Self {
+            shared: Key(0),
+            components: HashMap::new(),
+            pages: HashMap::new(),
+        };
         let mut shared = Digest::new();
         shared.part(&COMPILER);
         // A preview's pages carry node ids a site's do not.
@@ -526,25 +546,26 @@ impl PageKeys {
         }
         shared.part(&page_sheets);
         let mut app_names = HashSet::new();
-        for decl in &program.declarations {
+        for (decl, (own, header)) in program.declarations.iter().zip(digests) {
             match decl {
-                Declaration::Page(page) => shared.part(&header(page)),
-                Declaration::Component(_) => {}
-                Declaration::App(app) => {
-                    let (key, names) = digest(app);
-                    shared.part(&key);
-                    app_names = names;
+                Declaration::Page(page) => {
+                    shared.part(&header);
+                    keys.pages.insert(page.name.clone(), own);
+                }
+                Declaration::Component(c) => {
+                    keys.components.insert(c.name.clone(), own);
+                }
+                Declaration::App(_) => {
+                    shared.part(&own.0);
+                    app_names = own.1;
                 }
                 // Stores, constants, data, types, themes, services, scripts,
                 // animations and tests: the build-time scope reads them, or
                 // the shell does.
-                other => shared.part(other),
+                _ => shared.part(&own.0),
             }
         }
-        let mut keys = Self {
-            shared: shared.key(),
-            components,
-        };
+        keys.shared = shared.key();
         // The shell is on every page, and so is what it reaches.
         let mut with_shell = Digest::new();
         with_shell.part(&keys.shared);
@@ -553,6 +574,14 @@ impl PageKeys {
         }
         keys.shared = with_shell.key();
         keys
+    }
+
+    /// `page`'s own digest and the names it mentions.
+    fn own(&self, page: &PageDecl) -> (Key, HashSet<String>) {
+        self.pages
+            .get(&page.name)
+            .cloned()
+            .unwrap_or_else(|| digest(page))
     }
 
     /// Every component `names` reaches, transitively, in name order.
@@ -569,9 +598,30 @@ impl PageKeys {
         seen
     }
 
+    /// The key of a page's or a component's generated code, `name` as a
+    /// source map names it (`page:Home`, `component:Row`): it reads what a
+    /// paint does, but no route, and what else the generator is told —
+    /// `with`. `None` for a name the program does not declare.
+    pub(crate) fn code(&self, name: &str, with: &dyn Debug) -> Option<Key> {
+        let (own, mentions) = match name.split_once(':')? {
+            ("page", page) => self.pages.get(page)?,
+            ("component", component) => self.components.get(component)?,
+            _ => return None,
+        };
+        let mut d = Digest::new();
+        d.part(&name);
+        d.part(&self.shared);
+        d.part(own);
+        d.part(with);
+        for name in self.reached(mentions) {
+            d.part(&(&name, self.components[&name].0));
+        }
+        Some(d.key())
+    }
+
     /// The key of `page` rendered at `route` with `params`.
     pub(crate) fn page(&self, page: &PageDecl, route: &str, params: &dyn Debug) -> Key {
-        let (own, mentions) = digest(page);
+        let (own, mentions) = self.own(page);
         let mut d = Digest::new();
         d.part(&self.shared);
         d.part(&own);

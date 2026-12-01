@@ -129,6 +129,50 @@ pub fn json_subjects_of(program: &Program) -> Vec<Expr> {
     }
 }
 
+/// The code earlier builds generated for pages and components, by a key of
+/// everything one's code reads (the build works it out: the page or the
+/// component, the components it reaches, the rest of the program but the
+/// bodies of the other pages and components, the config). One an edit did
+/// not reach is not generated again. What a build used is kept until the
+/// build after it, which lets go of what it did not use.
+#[derive(Clone, Debug, Default)]
+pub struct KeptCode(std::sync::Arc<std::sync::Mutex<KeptGenerations>>);
+
+#[derive(Debug, Default)]
+struct KeptGenerations {
+    before: HashMap<u128, String>,
+    now: HashMap<u128, String>,
+}
+
+impl KeptCode {
+    fn generations(&self) -> std::sync::MutexGuard<'_, KeptGenerations> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The code kept under `key`, kept on for the next build too.
+    fn get(&self, key: u128) -> Option<String> {
+        let mut kept = self.generations();
+        if let Some(code) = kept.now.get(&key) {
+            return Some(code.clone());
+        }
+        let code = kept.before.remove(&key)?;
+        kept.now.insert(key, code.clone());
+        Some(code)
+    }
+
+    fn keep(&self, key: u128, code: String) {
+        self.generations().now.insert(key, code);
+    }
+
+    /// A build is over: what it did not use is let go.
+    pub fn finish(&self) {
+        let mut kept = self.generations();
+        kept.before = std::mem::take(&mut kept.now);
+    }
+}
+
 /// JavaScript code generator — compiles the AST to a JS bundle with reactivity and routing.
 #[derive(Debug)]
 #[expect(
@@ -314,8 +358,14 @@ pub struct JsCodegen {
     given_sheets: Option<std::collections::BTreeSet<String>>,
     given_json_subjects: Option<Vec<Expr>>,
     /// The next fresh variable name. Per generator, so two builds of one
-    /// program in one process emit identical code.
+    /// program in one process emit identical code; and each page numbers
+    /// its own from 0, so a page's code is the same whatever comes before
+    /// it.
     next_var: std::cell::Cell<usize>,
+    /// Each page's and component's key, by its source map name
+    /// (`page:Home`, `component:Row`), and the code earlier builds
+    /// generated under it.
+    kept_code: Option<(HashMap<String, u128>, KeptCode)>,
     /// Each user component's positional prop, when it declares one: a
     /// positional argument at a call binds to it. Absent a declared one,
     /// the first prop, as the static paint has always done.
@@ -403,6 +453,10 @@ struct BodyState {
     /// The route parameters of the page being emitted, read as
     /// `params.<name>`.
     page_params: Vec<String>,
+    /// Whose fresh names they are, when the body is a page's (`Home`) or a
+    /// component's (`c-Row`): each numbers its own from 0, so an id made
+    /// from one names its owner too.
+    names_of: Option<String>,
 }
 
 impl Default for JsCodegen {
@@ -526,6 +580,7 @@ impl JsCodegen {
             given_sheets: None,
             given_json_subjects: None,
             next_var: std::cell::Cell::new(0),
+            kept_code: None,
             component_positional: HashMap::new(),
             component_events: HashMap::new(),
             script_classes: std::collections::HashSet::new(),
@@ -887,6 +942,14 @@ impl JsCodegen {
     /// it: a build works it out beside other work.
     pub fn set_json_subjects(&mut self, subjects: Vec<Expr>) {
         self.given_json_subjects = Some(subjects);
+    }
+
+    /// Each page's and component's code is taken from `kept` when it holds
+    /// its key, and kept there when it does not. `keys` names them as a
+    /// source map does — `page:Home`, `component:Row` — and one it does not
+    /// name is generated as it always is.
+    pub fn keep_code(&mut self, keys: HashMap<String, u128>, kept: KeptCode) {
+        self.kept_code = Some((keys, kept));
     }
 
     /// Enable studio mode and supply the node-identity map. When enabled, each
@@ -1362,8 +1425,9 @@ impl JsCodegen {
         // Emit components
         for decl in &program.declarations {
             if let Declaration::Component(c) = decl {
-                self.map_start(&format!("component:{}", c.name));
-                self.emit_component(c);
+                let name = format!("component:{}", c.name);
+                self.map_start(&name);
+                self.emit_kept(&name, |g| g.emit_component(c));
                 self.map_end();
             }
         }
@@ -1376,7 +1440,7 @@ impl JsCodegen {
                 if self.split_pages {
                     let saved = std::mem::take(&mut self.output);
                     let indent = std::mem::replace(&mut self.indent, 0);
-                    self.emit_page(p);
+                    self.emit_kept(&format!("page:{}", p.name), |g| g.emit_page(p));
                     self.map_end();
                     let registration = self.page_registration(&p.name);
                     self.emit_line(&registration);
@@ -1384,7 +1448,7 @@ impl JsCodegen {
                     self.indent = indent;
                     self.chunks.push((p.name.clone(), chunk));
                 } else {
-                    self.emit_page(p);
+                    self.emit_kept(&format!("page:{}", p.name), |g| g.emit_page(p));
                     self.map_end();
                 }
             }
@@ -1529,10 +1593,61 @@ impl JsCodegen {
         }
     }
 
+    /// A page's or a component's code, which `emit` writes: as an earlier
+    /// build generated it when the key the build gave for `name` is one it
+    /// was kept under, else generated now.
+    fn emit_kept(&mut self, name: &str, emit: impl FnOnce(&mut Self)) {
+        let kept = self
+            .kept_code
+            .as_ref()
+            .filter(|_| self.indent == 0)
+            .and_then(|(keys, kept)| Some((*keys.get(name)?, kept.clone())));
+        let Some((key, kept)) = kept else {
+            self.emit_numbered(emit);
+            return;
+        };
+        // The mark the declaration before left begins the first line,
+        // which is not indented: it is written here, outside what is kept,
+        // as that line would have begun with it.
+        if let Some(mark) = self.pending_mark.take() {
+            self.output.push_str(&mark);
+        }
+        if let Some(code) = kept.get(key) {
+            self.output.push_str(&code);
+            return;
+        }
+        let start = self.output.len();
+        self.emit_numbered(emit);
+        kept.keep(key, self.output[start..].to_string());
+    }
+
+    /// What `emit` writes — a page or a component, one function — with its
+    /// fresh names counted from 0: they are the function's own, so nothing
+    /// written before it changes what it is.
+    fn emit_numbered(&mut self, emit: impl FnOnce(&mut Self)) {
+        let outer = self.next_var.replace(0);
+        emit(self);
+        self.next_var.set(outer);
+    }
+
     fn emit_line(&mut self, text: &str) {
         let indent = "  ".repeat(self.indent);
         let mark = self.pending_mark.take().unwrap_or_default();
         self.output.push_str(&format!("{indent}{mark}{text}\n"));
+    }
+
+    /// What tells the element `var` holds from every other in an id the
+    /// generator makes for it (`wf-dlg-…`): the variable's number, which
+    /// in a page or a component is its own, so its name goes with it — a
+    /// page's dialog may be open beside the shell's, or a component's. A
+    /// page's is `Home-3`, a component's `c-Row-3` (a name has no `-`), the
+    /// rest's a bare number.
+    fn id_part(&self, var: &str) -> String {
+        let n = var.trim_start_matches("_e");
+        match &self.body.names_of {
+            Some(owner) => format!("{owner}-{n}"),
+            None => n.to_string(),
+        }
     }
 
     fn fresh_var(&self) -> String {

@@ -338,6 +338,36 @@ pub struct TypeInfo {
 }
 
 impl TypeInfo {
+    /// What the declarations after the ones `self` holds found, joined on
+    /// as if they had been checked in the same `TypeInfo`: a name nothing
+    /// declares is reported once at a place (`T32` at a column, `T13` on a
+    /// line), and a `match`'s subject once.
+    fn join(&mut self, part: TypeInfo) {
+        self.findings.errors.extend(part.findings.errors);
+        self.findings.warnings.extend(part.findings.warnings);
+        for (at, passed) in part.passed {
+            self.passed.entry(at).or_default().extend(passed);
+        }
+        self.untyped_params.extend(part.untyped_params);
+        self.bindings.extend(part.bindings);
+        for d in part.unresolved {
+            let seen = self.unresolved.iter().any(|u| {
+                u.message == d.message
+                    && u.line == d.line
+                    && (d.code != "T32" || u.column == d.column)
+            });
+            if !seen {
+                self.unresolved.push(d);
+            }
+        }
+        self.holes.extend(part.holes);
+        for subject in part.json_subjects {
+            if !self.json_subjects.contains(&subject) {
+                self.json_subjects.push(subject);
+            }
+        }
+    }
+
     /// The type of the name declared by the binding at `span` in `decl`.
     pub fn type_at(&self, decl: usize, name: &str, span: Span) -> Option<&Type> {
         self.bindings
@@ -697,10 +727,15 @@ pub fn check_sources_with<'s>(
         }
     }
 
-    for (index, decl) in program.declarations.iter().enumerate() {
-        let file = file_of(index);
-        let source = source_of(index);
-        let mut cx = Checker::new(&world, &file, index, &mut info, source);
+    // Then every declaration, against what the program holds now, which
+    // nothing below changes: each on its own, side by side, and what each
+    // finds joined in the program's order, as one after another found it.
+    let files: Vec<String> = (0..program.declarations.len()).map(file_of).collect();
+    let sources: Vec<Option<&'s str>> = (0..program.declarations.len()).map(source_of).collect();
+    let world = &world;
+    let check = |index: usize, info: &mut TypeInfo| {
+        let decl = &program.declarations[index];
+        let mut cx = Checker::new(world, &files[index], index, info, sources[index]);
         match decl {
             Declaration::Page(p) => {
                 cx.push_scope();
@@ -950,14 +985,14 @@ pub fn check_sources_with<'s>(
                         continue;
                     };
                     cx.error(
-                        a.span,
-                        "T33",
-                        format!("{label} is not what `{}.{}` answers: {fault}", f.target, a.endpoint),
-                        &format!(
-                            "Correct the example in the spec at `{}`, or answer `{}` in the fake yourself",
-                            fault.at, a.endpoint
-                        ),
-                    );
+                            a.span,
+                            "T33",
+                            format!("{label} is not what `{}.{}` answers: {fault}", f.target, a.endpoint),
+                            &format!(
+                                "Correct the example in the spec at `{}`, or answer `{}` in the fake yourself",
+                                fault.at, a.endpoint
+                            ),
+                        );
                     unfit.push(i);
                 }
                 cx.fake(f, &unfit);
@@ -970,6 +1005,9 @@ pub fn check_sources_with<'s>(
             | Declaration::Test(_)
             | Declaration::Data(_) => {}
         }
+    };
+    for part in each_declaration(program.declarations.len(), &check) {
+        info.join(part);
     }
     // A parameter written with no type, reported once every call of it has
     // been seen, with the type they pass when they agree.
@@ -981,7 +1019,7 @@ pub fn check_sources_with<'s>(
             .get(&(pending.decl, pending.action.clone(), pending.index))
             .cloned()
             .unwrap_or_default();
-        let mut cx = Checker::new(&world, &file, pending.decl, &mut info, source);
+        let mut cx = Checker::new(world, &file, pending.decl, &mut info, source);
         cx.report_untyped_param(&pending, &passed);
     }
     info.holes.extend(holes::unchecked_tests(program, file_of));
@@ -989,6 +1027,40 @@ pub fn check_sources_with<'s>(
     info.holes.sort();
     info.holes.dedup();
     info
+}
+
+/// `check` of each of `count` declarations, each into a `TypeInfo` of its
+/// own, on as many threads as there are cores (each with the stack a check
+/// needs), in the program's order.
+fn each_declaration(count: usize, check: &(dyn Fn(usize, &mut TypeInfo) + Sync)) -> Vec<TypeInfo> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(count)
+        .max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if index >= count {
+                return done;
+            }
+            let mut info = TypeInfo::default();
+            check(index, &mut info);
+            done.push((index, info));
+        }
+    };
+    let mut done: Vec<(usize, TypeInfo)> = crate::base::platform::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| crate::web::check::deep(s, work))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("a declaration's check"))
+            .collect()
+    });
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, info)| info).collect()
 }
 
 /// What a `match` arm's binding is, for a write to it.
