@@ -402,10 +402,54 @@ pub fn assemble_with(program: &str, full: bool, mangle: bool) -> String {
     } else {
         modules_for(program)
     };
+    // What goes on `WF`: every export of the modules shipped, or, pruned,
+    // the ones the program calls.
+    let called = calls_in(program);
+    let exports: Vec<(&'static str, &'static str)> = MODULES
+        .iter()
+        .filter(|m| want.contains(m.name))
+        .flat_map(|m| m.exports.iter().copied())
+        .filter(|(name, _)| full || called.contains(name))
+        .collect();
+    // The icons the program names, when the table is pruned to them.
+    let icons: Vec<&'static str> = if full || !want.contains("icons") {
+        Vec::new()
+    } else {
+        let quoted = QuotedNames::of(program);
+        MODULES
+            .iter()
+            .filter(|m| m.name == "icons")
+            .flat_map(|m| m.source.lines())
+            .filter_map(icon_name)
+            .filter(|name| quoted.names(name))
+            .collect()
+    };
+    // What the program names, so a short name never hides one of its own.
+    let program_names: std::collections::HashSet<&str> = if mangle {
+        identifiers(program)
+            .into_iter()
+            .map(|(start, end)| &program[start..end])
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let shape = Shape {
+        full,
+        mangle,
+        want,
+        exports,
+        icons,
+    };
+    if let Some(out) = Assembled::recall(&shape, &program_names) {
+        return out;
+    }
+
     let mut body = String::with_capacity(64 * 1024);
-    for m in MODULES.iter().filter(|m| want.contains(m.name)) {
+    for m in MODULES.iter().filter(|m| shape.want.contains(m.name)) {
         let source = if m.name == "icons" && !full {
-            std::borrow::Cow::Owned(prune_icons(m.source, program))
+            std::borrow::Cow::Owned(prune_icons_to(m.source, &|name| {
+                shape.icons.contains(&name)
+            }))
         } else {
             std::borrow::Cow::Borrowed(m.source)
         };
@@ -414,22 +458,15 @@ pub fn assemble_with(program: &str, full: bool, mangle: bool) -> String {
             body.push('\n');
         }
     }
-    // What goes on `WF`: every export of the modules shipped, or, pruned,
-    // the ones the program calls.
-    let called = calls_in(program);
-    let exports: Vec<(&str, &str)> = MODULES
-        .iter()
-        .filter(|m| want.contains(m.name))
-        .flat_map(|m| m.exports.iter().copied())
-        .filter(|(name, _)| full || called.contains(name))
-        .collect();
+    let exports = &shape.exports;
     if !full {
         let mut roots: BTreeSet<&str> = exports.iter().map(|(_, local)| *local).collect();
         roots.insert("_basePath");
         body = keep_reached(&body, &roots);
     }
+    let mut checked = Vec::new();
     let renamed = if mangle {
-        let (short, renamed) = mangle_names(&body, program);
+        let (short, renamed) = mangle_names(&body, &program_names, &mut checked);
         // Then each item's own names. Every top-level name counts as one,
         // as the body now spells it, shipped or not: a `typeof` may name
         // one that was left out.
@@ -469,7 +506,111 @@ pub fn assemble_with(program: &str, full: bool, mangle: bool) -> String {
         local("_basePath")
     ));
     out.push_str("  };\n})();\n");
+    Assembled::keep(shape, checked, &out);
     out
+}
+
+/// What decides an assembled runtime, but for the short names a program's
+/// own names rule out: every module shipped, every export on `WF`, every
+/// icon kept, and whether it ships whole and shortened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shape {
+    full: bool,
+    mangle: bool,
+    want: BTreeSet<&'static str>,
+    exports: Vec<(&'static str, &'static str)>,
+    icons: Vec<&'static str>,
+}
+
+/// A runtime assembled lately, kept with what decided it: an editor's
+/// builds assemble the same runtime over and over, and shortening its names
+/// was most of what generating the bundle cost.
+#[derive(Debug)]
+struct Assembled {
+    shape: Shape,
+    /// Each short name tried in turn, and whether the program named it:
+    /// the names it was given, and those it was not.
+    checked: Vec<(String, bool)>,
+    out: String,
+}
+
+/// The runtimes [`Assembled`] keeps, the latest first.
+static ASSEMBLED: std::sync::Mutex<Vec<Assembled>> = std::sync::Mutex::new(Vec::new());
+
+/// How many [`Assembled`] runtimes are kept: an editor with a few projects
+/// open, each with its own.
+const ASSEMBLED_KEPT: usize = 4;
+
+impl Assembled {
+    /// The runtime kept for `shape` whose short names the program's own
+    /// names (`program_names`) rule out just as they did then: what
+    /// assembling it again would write, byte for byte.
+    fn recall(shape: &Shape, program_names: &std::collections::HashSet<&str>) -> Option<String> {
+        let mut kept = ASSEMBLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = kept.iter().position(|a| {
+            a.shape == *shape
+                && a.checked
+                    .iter()
+                    .all(|(name, named)| program_names.contains(name.as_str()) == *named)
+        })?;
+        let hit = kept.remove(at);
+        let out = hit.out.clone();
+        kept.insert(0, hit);
+        Some(out)
+    }
+
+    fn keep(shape: Shape, checked: Vec<(String, bool)>, out: &str) {
+        let mut kept = ASSEMBLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.insert(
+            0,
+            Assembled {
+                shape,
+                checked,
+                out: out.to_string(),
+            },
+        );
+        kept.truncate(ASSEMBLED_KEPT);
+    }
+}
+
+/// The names a program writes as a string of their own, `"name"` or
+/// `'name'`: whether one is there is whether the text between two quotes
+/// one after the other is it.
+struct QuotedNames<'a> {
+    names: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> QuotedNames<'a> {
+    fn of(program: &'a str) -> Self {
+        let mut names = std::collections::HashSet::new();
+        for quote in *b"\"'" {
+            let mut last: Option<usize> = None;
+            for (at, &c) in program.as_bytes().iter().enumerate() {
+                if c != quote {
+                    continue;
+                }
+                if let Some(open) = last {
+                    let inside = &program[open + 1..at];
+                    // Only what an icon's name could be.
+                    if inside.bytes().all(|c| c.is_ascii_lowercase() || c == b'-') {
+                        names.insert(inside);
+                    }
+                }
+                last = Some(at);
+            }
+        }
+        Self { names }
+    }
+
+    /// Whether the program writes `"name"` or `'name'`, for a `name` of
+    /// lowercase letters and hyphens.
+    fn names(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
 }
 
 /// Whether the `(` after `at` closes on a `{` — a method's body, as in
@@ -568,7 +709,11 @@ const RESERVED: &[&str] = &[
 /// be an object's key — `{ name: …}`, `{ name }`, `{ name() {} }` — is left
 /// as it is, since renaming it there would rename the key. A new name
 /// clashes with nothing the runtime or the program names.
-fn mangle_names(body: &str, program: &str) -> (String, std::collections::HashMap<String, String>) {
+fn mangle_names(
+    body: &str,
+    program_names: &std::collections::HashSet<&str>,
+    checked: &mut Vec<(String, bool)>,
+) -> (String, std::collections::HashMap<String, String>) {
     use std::collections::{HashMap, HashSet};
     let (spans, code) = scan(body);
     let declared: HashSet<&str> = items(body).iter().filter_map(|i| i.declares).collect();
@@ -622,10 +767,6 @@ fn mangle_names(body: &str, program: &str) -> (String, std::collections::HashMap
             unsafe_names.insert(word);
         }
     }
-    // What the program names, so a short name never hides one of its own.
-    for (start, end) in identifiers(program) {
-        taken.insert(&program[start..end]);
-    }
     let mut order: Vec<(&str, usize)> = uses
         .into_iter()
         .filter(|(name, _)| !unsafe_names.contains(name) && name.len() > 2)
@@ -643,7 +784,14 @@ fn mangle_names(body: &str, program: &str) -> (String, std::collections::HashMap
             name.push(char::from(REST[n % REST.len()]));
             n /= REST.len();
         }
-        if !taken.contains(name.as_str()) && !RESERVED.contains(&name.as_str()) {
+        if taken.contains(name.as_str()) || RESERVED.contains(&name.as_str()) {
+            continue;
+        }
+        // What the program names, so a short name never hides one of its
+        // own: each answer kept, as what decided the names.
+        let named = program_names.contains(name.as_str());
+        checked.push((name.clone(), named));
+        if !named {
             return name;
         }
     };
@@ -996,6 +1144,12 @@ fn reached(items: &[Item<'_>], roots: &BTreeSet<&str>) -> Vec<bool> {
 /// run time, or fetched — is drawn as text instead, which is when a project
 /// sets `build.runtime: "full"`.
 fn prune_icons(source: &str, program: &str) -> String {
+    let quoted = QuotedNames::of(program);
+    prune_icons_to(source, &|name| quoted.names(name))
+}
+
+/// The icon table in `source`, with only the icons `keep` keeps.
+fn prune_icons_to(source: &str, keep: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(source.len());
     let mut in_table = false;
     for line in source.lines() {
@@ -1008,12 +1162,10 @@ fn prune_icons(source: &str, program: &str) -> String {
         if in_table {
             if line.trim_start().starts_with("};") {
                 in_table = false;
-            } else if let Some(name) = icon_name(line) {
-                let named = program.contains(&format!("\"{name}\""))
-                    || program.contains(&format!("'{name}'"));
-                if !named {
-                    continue;
-                }
+            } else if let Some(name) = icon_name(line)
+                && !keep(name)
+            {
+                continue;
             }
         }
         out.push_str(line);
@@ -1214,7 +1366,12 @@ mod tests {
                     \x20 const options = { label };\n\
                     \x20 function send(v) { return { state: 1,\n    /// Send it.\n    send(value) { return v; } }; }\n\
                     \x20 register(() => helper(options));\n";
-        let (short, renamed) = mangle_names(body, "WF.helper()");
+        let program = "WF.helper()";
+        let names = identifiers(program)
+            .into_iter()
+            .map(|(start, end)| &program[start..end])
+            .collect();
+        let (short, renamed) = mangle_names(body, &names, &mut Vec::new());
         // `helper` is code everywhere it is written: renamed, but not in the string.
         let new = &renamed["helper"];
         assert!(short.contains(&format!("function {new}(value)")), "{short}");
@@ -1321,6 +1478,80 @@ mod tests {
             assert!(js.starts_with("\"use strict\";"));
             assert!(js.ends_with("  };\n})();\n"));
             assert!(js.contains("    get _basePath() { return _basePath; },"));
+        }
+    }
+
+    /// A runtime kept from an earlier assembly is the one assembling it
+    /// afresh writes: for the same program, for one that differs only where
+    /// nothing reads, and never for one whose own names would clash with
+    /// the short names the kept one was given.
+    #[test]
+    fn a_runtime_assembled_again_is_the_runtime_assembled_afresh() {
+        let forget = || {
+            ASSEMBLED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        };
+        let base = "WF.el(\"i\", { \"data-icon\": \"home\" }); WF.signal(1); WF.effect(() => {});";
+        let programs = [
+            base.to_string(),
+            // Nothing a runtime reads: the kept one.
+            format!("{base} // a comment\n"),
+            // Names the first short names: not the kept one.
+            format!("{base} const a = 1, b = 2, c = 3, A = 4;"),
+            format!("{base} const e = 1;"),
+            // Another icon, and another module.
+            format!("{base} WF.el(\"i\", {{ \"data-icon\": 'arrow-left' }});"),
+            format!("{base} WF.toast(\"x\");"),
+        ];
+        for (full, mangle) in [(false, true), (false, false), (true, true)] {
+            let afresh: Vec<String> = programs
+                .iter()
+                .map(|p| {
+                    forget();
+                    assemble_with(p, full, mangle)
+                })
+                .collect();
+            for (p, want) in programs.iter().zip(&afresh) {
+                for q in &programs {
+                    forget();
+                    assemble_with(q, full, mangle);
+                    assert_eq!(&assemble_with(p, full, mangle), want, "{p} after {q}");
+                    assert_eq!(&assemble_with(p, full, mangle), want, "{p} twice");
+                }
+            }
+        }
+        // The clash is real: the program's `a` moved a short name.
+        assert_ne!(
+            assemble_with(&programs[0], false, true),
+            assemble_with(&programs[2], false, true)
+        );
+    }
+
+    /// Which names a program writes as a string of their own is what a
+    /// search for each, in either quote, finds.
+    #[test]
+    fn quoted_names_are_what_a_search_finds() {
+        let program = "x(\"home\", 'arrow-left', \"a \\\"b\", \"\", 'it''s', \"two-words here\", \"menu\"'close');";
+        let quoted = QuotedNames::of(program);
+        for name in [
+            "home",
+            "arrow-left",
+            "menu",
+            "close",
+            "b",
+            "a",
+            "s",
+            "it",
+            "here",
+            "words",
+            "x",
+            "two-words",
+        ] {
+            let found =
+                program.contains(&format!("\"{name}\"")) || program.contains(&format!("'{name}'"));
+            assert_eq!(quoted.names(name), found, "{name}");
         }
     }
 

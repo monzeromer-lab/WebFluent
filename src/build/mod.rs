@@ -963,6 +963,8 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
         .iter()
         .map(|f| vfs.read_to_string(&project_dir.join(f)).ok())
         .collect();
+    // Written as JSON once, for the bundle's map and every chunk's.
+    let map_shared = crate::web::codegen::sourcemap::Sources::new(&map_sources, &map_contents);
     // An editor's preview: each element stamped with the id its source has.
     let nodes = options.studio.then(|| {
         let files = declaration_files.clone();
@@ -971,6 +973,23 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
     if let Some(map) = &nodes {
         js_codegen.set_studio(map.clone());
         out.report.borrow_mut().nodes = Some(map.clone());
+    }
+    // The program's part of every page's build-time scope — `env`, the
+    // stores' values, the constants — is the same for all of them: worked
+    // out once rather than twice a page (it was most of what an SSG build
+    // of a project with many pages cost). The bundle draws its static
+    // graphics from the same scope when every value of `env` is public;
+    // otherwise from its own, which reads only those, since what it draws
+    // ships to the browser.
+    let program_scope = crate::project::static_eval::Scope::for_program(&program, &config.env);
+    if config.public_env_values() == config.env {
+        js_codegen.set_static_scope(crate::project::static_eval::Scope::for_page(
+            &program_scope,
+            &[],
+        ));
+    }
+    if config.build.split {
+        js_codegen.set_page_sheets(page_sheets.keys().cloned().collect());
     }
     let js = js_codegen.generate(&program);
 
@@ -997,12 +1016,8 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
         let small = shrink(bundle, true);
         // `build.sourcemap`: the markers out, into `elements.js.map`.
         let small = if sourcemap {
-            let (code, map) = crate::web::codegen::sourcemap::extract(
-                &small,
-                "elements.js",
-                &map_sources,
-                &map_contents,
-            );
+            let (code, map) =
+                crate::web::codegen::sourcemap::extract_with(&small, "elements.js", &map_shared);
             fs::write(output_dir.join("elements.js.map"), map)?;
             format!("{code}\n//# sourceMappingURL=elements.js.map\n")
         } else {
@@ -1060,11 +1075,6 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
                 _ => None,
             })
             .collect();
-        // The program's part of every page's build-time scope — `env`, the
-        // stores' values, the constants — is the same for all of them:
-        // worked out once rather than twice a page, it was most of what an
-        // SSG build of a project with many pages cost.
-        let program_scope = crate::project::static_eval::Scope::for_program(&program, &config.env);
         // A page whose inputs are what they were is taken from the cache.
         let keys = options.cache.map(|_| {
             let sheets: Vec<&String> = page_sheets.keys().collect();
@@ -1235,11 +1245,31 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
     // else, so a stack trace still reads as the compiler wrote it.
     // With `build.sourcemap`, its markers come out last, into `<name>.map`
     // beside it, which its last line names.
+    // A file an edit did not change — most of a site's chunks — is read
+    // back, minified and weighed as the build before did it.
+    let cache = options.cache;
+    let checked = |name: &str, src: &str, minified: bool| -> Result<()> {
+        if cache.is_some_and(|c| c.derived_of(cache::Made::CheckedJs, src).is_some()) {
+            return Ok(());
+        }
+        read_back(out, name, src, minified)?;
+        if let Some(c) = cache {
+            c.derived(cache::Made::CheckedJs, src, || Some(String::new()));
+        }
+        Ok(())
+    };
     let minify_js = |name: &str, src: String| -> Result<String> {
-        read_back(out, name, &src, false)?;
+        checked(name, &src, false)?;
         let done = if config.build.minify {
-            let small = crate::web::codegen::minify::minify_js(&src);
-            read_back(out, name, &small, true)?;
+            let small = match cache {
+                Some(c) => c
+                    .derived(cache::Made::MinifiedJs, &src, || {
+                        Some(crate::web::codegen::minify::minify_js(&src))
+                    })
+                    .unwrap_or_default(),
+                None => crate::web::codegen::minify::minify_js(&src),
+            };
+            checked(name, &small, true)?;
             small
         } else {
             src
@@ -1248,16 +1278,21 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
             return Ok(done);
         }
         let base = name.rsplit('/').next().unwrap_or(name);
-        let (code, map) =
-            crate::web::codegen::sourcemap::extract(&done, base, &map_sources, &map_contents);
+        let (code, map) = crate::web::codegen::sourcemap::extract_with(&done, base, &map_shared);
         fs::write(output_dir.join(format!("{name}.map")), map)?;
         Ok(format!("{code}\n//# sourceMappingURL={base}.map\n"))
     };
     let minify_css = |src: String| {
-        if config.build.minify {
-            crate::web::codegen::minify::minify_css(&src)
-        } else {
-            src
+        if !config.build.minify {
+            return src;
+        }
+        match cache {
+            Some(c) => c
+                .derived(cache::Made::MinifiedCss, &src, || {
+                    Some(crate::web::codegen::minify::minify_css(&src))
+                })
+                .unwrap_or_default(),
+            None => crate::web::codegen::minify::minify_css(&src),
         }
     };
     fs::write(output_dir.join("styles.css"), minify_css(css))?;
@@ -1424,6 +1459,7 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
         &output_dir,
         (options.studio && !stats).then_some(&config.build.budget),
         &compressed,
+        options.cache,
     )?;
     let previous = read_sizes(vfs, project_dir);
     warning_count += report_budget(out, &config.build.budget, &sizes);
@@ -1446,6 +1482,9 @@ fn run(options: &BuildOptions<'_>, out: &Out<'_>) -> Result<()> {
         &media_cache,
         &crate::project::media::take_used(&media_cache),
     );
+    if let Some(cache) = options.cache {
+        cache.finish_derived();
+    }
     if warning_count == 0 {
         out.say("Build complete.");
     } else {
@@ -1803,6 +1842,7 @@ fn gzipped_sizes(
     output_dir: &Path,
     only: Option<&BTreeMap<String, String>>,
     compressed: &std::collections::BTreeSet<String>,
+    cache: Option<&BuildCache>,
 ) -> Result<BTreeMap<String, usize>> {
     // The files to weigh, read here (an editor's preview builds into
     // memory, which only this thread sees); a `.gz` this build has just
@@ -1839,13 +1879,26 @@ fn gzipped_sizes(
                 known.insert(name, len);
                 continue;
             }
-            to_weigh.push((name, fs::read(&path)?));
+            let bytes = fs::read(&path)?;
+            // A file the build before weighed, as it was then.
+            if let Some(size) = cache
+                .zip(std::str::from_utf8(&bytes).ok())
+                .and_then(|(c, text)| c.derived_of(cache::Made::Gzipped, text))
+                .and_then(|n| n.parse().ok())
+            {
+                known.insert(name, size);
+                continue;
+            }
+            to_weigh.push((name, bytes));
         }
     }
     let weighed = in_parallel(&to_weigh, &|(_, bytes): &(String, Vec<u8>)| {
         crate::web::codegen::gzip::gzip(bytes).len()
     });
-    for ((name, _), size) in to_weigh.into_iter().zip(weighed) {
+    for ((name, bytes), size) in to_weigh.into_iter().zip(weighed) {
+        if let (Some(c), Ok(text)) = (cache, std::str::from_utf8(&bytes)) {
+            c.derived(cache::Made::Gzipped, text, || Some(size.to_string()));
+        }
         known.insert(name, size);
     }
     Ok(known)

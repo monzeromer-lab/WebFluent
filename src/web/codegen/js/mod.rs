@@ -169,8 +169,11 @@ pub struct JsCodegen {
     mangle: bool,
     /// The runtime modules this build kept, and the bytes they came to, for
     /// `wf build --stats`. Filled by `generate`.
-    runtime_modules: Vec<&'static str>,
-    runtime_report: Vec<runtime::Kept>,
+    /// What reaches into the runtime, as the last `generate` saw it: the
+    /// report of what it kept is worked out from it when it is asked for.
+    runtime_reached: String,
+    runtime_modules: std::cell::OnceCell<Vec<&'static str>>,
+    runtime_report: std::cell::OnceCell<Vec<runtime::Kept>>,
     runtime_bytes: usize,
     indent: usize,
     /// Track user-defined component names so we can reference them
@@ -287,6 +290,10 @@ pub struct JsCodegen {
     /// The pages with a stylesheet of their own (`pages/<Name>.css`), which
     /// the router loads before drawing them.
     page_sheets: std::collections::BTreeSet<String>,
+    /// What the caller already worked out for the program `generate` is
+    /// given: its build-time scope and the pages with a sheet of their own.
+    given_scope: Option<crate::project::static_eval::Scope>,
+    given_sheets: Option<std::collections::BTreeSet<String>>,
     /// The next fresh variable name. Per generator, so two builds of one
     /// program in one process emit identical code.
     next_var: std::cell::Cell<usize>,
@@ -456,8 +463,9 @@ impl JsCodegen {
             output: String::new(),
             full_runtime: false,
             mangle: false,
-            runtime_modules: Vec::new(),
-            runtime_report: Vec::new(),
+            runtime_reached: String::new(),
+            runtime_modules: std::cell::OnceCell::new(),
+            runtime_report: std::cell::OnceCell::new(),
             runtime_bytes: 0,
             indent: 0,
             fakes: false,
@@ -495,6 +503,8 @@ impl JsCodegen {
             split_pages: false,
             chunks: Vec::new(),
             page_sheets: std::collections::BTreeSet::new(),
+            given_scope: None,
+            given_sheets: None,
             next_var: std::cell::Cell::new(0),
             component_positional: HashMap::new(),
             component_events: HashMap::new(),
@@ -780,12 +790,16 @@ impl JsCodegen {
 
     /// The runtime modules the last `generate` kept, and what they weighed.
     pub fn runtime_stats(&self) -> (&[&'static str], usize) {
-        (&self.runtime_modules, self.runtime_bytes)
+        let modules = self
+            .runtime_modules
+            .get_or_init(|| self.runtime_report().iter().map(|k| k.name).collect());
+        (modules, self.runtime_bytes)
     }
 
     /// Each kept module, with its size and what reached it.
     pub fn runtime_report(&self) -> &[runtime::Kept] {
-        &self.runtime_report
+        self.runtime_report
+            .get_or_init(|| runtime::report(&self.runtime_reached, self.full_runtime))
     }
 
     /// Write source map markers (`build.sourcemap`): `files` names each
@@ -831,6 +845,21 @@ impl JsCodegen {
                 file, span.line, span.col,
             ));
         }
+    }
+
+    /// The build-time scope of the program the next `generate` is given
+    /// (`Scope::from_program_with_env` with no page's state), when the
+    /// caller has it: a build works it out once for this and the static
+    /// paint.
+    pub fn set_static_scope(&mut self, scope: crate::project::static_eval::Scope) {
+        self.given_scope = Some(scope);
+    }
+
+    /// The pages of the program the next `generate` is given that have a
+    /// sheet of their own under `split_pages` — the keys of
+    /// `scoped_css::split_rules(program).pages` — when the caller has them.
+    pub fn set_page_sheets(&mut self, pages: std::collections::BTreeSet<String>) {
+        self.given_sheets = Some(pages);
     }
 
     /// Enable studio mode and supply the node-identity map. When enabled, each
@@ -1016,16 +1045,16 @@ impl JsCodegen {
 
     pub fn generate(&mut self, program: &Program) -> String {
         self.own_main = crate::syntax::parser::ast::draws_its_own_main(program);
-        self.static_scope = Some(crate::project::static_eval::Scope::from_program_with_env(
-            program,
-            &[],
-            &self.env,
-        ));
+        self.static_scope = Some(self.given_scope.take().unwrap_or_else(|| {
+            crate::project::static_eval::Scope::from_program_with_env(program, &[], &self.env)
+        }));
         if self.split_pages {
-            self.page_sheets = crate::project::scoped_css::split_rules(program)
-                .pages
-                .into_keys()
-                .collect();
+            self.page_sheets = self.given_sheets.take().unwrap_or_else(|| {
+                crate::project::scoped_css::split_rules(program)
+                    .pages
+                    .into_keys()
+                    .collect()
+            });
         }
 
         // What a `match` over `Json` is over, which only the type checker
@@ -1434,9 +1463,10 @@ impl JsCodegen {
         }
         // A project's own scripts may call into the runtime too.
         reached.push_str(&self.external_callers);
-        self.runtime_report = runtime::report(&reached, self.full_runtime);
-        self.runtime_modules = self.runtime_report.iter().map(|k| k.name).collect();
+        self.runtime_report = std::cell::OnceCell::new();
+        self.runtime_modules = std::cell::OnceCell::new();
         let mut out = runtime::assemble_with(&reached, self.full_runtime, self.mangle);
+        self.runtime_reached = reached;
         self.runtime_bytes = out.len();
         out.push('\n');
         out.push_str(&self.output);

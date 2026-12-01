@@ -19,6 +19,10 @@
 //! digest saw written as a string — which can only over-count. A cache hit
 //! is therefore the page a full build would render, byte for byte; a
 //! property test holds the two to that.
+//!
+//! What a build then makes of each file it writes — the script read back,
+//! minified, the file weighed — is kept by the file's text itself, for the
+//! build after; what that build does not ask for again is let go.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Debug, Write as _};
@@ -49,6 +53,29 @@ pub struct BuildCache {
     /// The key each route was last painted under: what a build that
     /// renders only the previewed page writes for every other.
     routes: Mutex<HashMap<String, Key>>,
+    /// What builds made of a file's text — read back, minified, weighed —
+    /// by that text, so a file an edit did not change is not done again.
+    derived: Mutex<Derived>,
+}
+
+/// What a build makes of a file's text, which [`BuildCache::derived`] keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Made {
+    /// JavaScript read back and found to parse.
+    CheckedJs,
+    MinifiedJs,
+    MinifiedCss,
+    /// The length of the text gzipped, in decimal.
+    Gzipped,
+}
+
+/// The last build's [`Made`] values, and this build's so far: a value the
+/// build asks for again moves to `now`, and what it did not ask for is let
+/// go when it finishes.
+#[derive(Debug, Default)]
+struct Derived {
+    before: HashMap<Made, HashMap<String, String>>,
+    now: HashMap<Made, HashMap<String, String>>,
 }
 
 impl BuildCache {
@@ -116,6 +143,60 @@ impl BuildCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, html.clone());
         (html, false)
+    }
+
+    /// What `made` makes of `input`, kept from a build before or `make`'s,
+    /// kept for the next. `make` answering none (a file that does not
+    /// read back) is not kept.
+    pub(crate) fn derived(
+        &self,
+        made: Made,
+        input: &str,
+        make: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        {
+            let mut derived = self
+                .derived
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(out) = derived.now.get(&made).and_then(|m| m.get(input)) {
+                return Some(out.clone());
+            }
+            if let Some(out) = derived.before.get_mut(&made).and_then(|m| m.remove(input)) {
+                derived
+                    .now
+                    .entry(made)
+                    .or_default()
+                    .insert(input.to_string(), out.clone());
+                return Some(out);
+            }
+        }
+        // Made without the lock: the weighing runs on every core.
+        let out = make()?;
+        self.derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .now
+            .entry(made)
+            .or_default()
+            .insert(input.to_string(), out.clone());
+        Some(out)
+    }
+
+    /// What `made` made of `input` in this build or the one before, if
+    /// anything.
+    pub(crate) fn derived_of(&self, made: Made, input: &str) -> Option<String> {
+        self.derived(made, input, || None)
+    }
+
+    /// After a build has written everything: let go of what it did not
+    /// make or ask for.
+    pub(crate) fn finish_derived(&self) {
+        let mut derived = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        derived.before = std::mem::take(&mut derived.now);
     }
 
     /// Whether a page made from `key` is kept, in memory or on disk.

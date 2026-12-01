@@ -52,6 +52,42 @@ pub fn extract(
     sources: &[String],
     contents: &[Option<String>],
 ) -> (String, String) {
+    extract_with(js, file, &Sources::new(sources, contents))
+}
+
+/// What every map of one build says the same: its sources and their text,
+/// written as JSON once. A build with a map for the bundle and one for each
+/// page's chunk wrote every source's text into each of them; written once
+/// here, each map takes it as it is.
+#[derive(Clone, Debug)]
+pub struct Sources {
+    sources: String,
+    contents: String,
+}
+
+impl Sources {
+    /// `sources`, the source paths as the maps name them, and `contents`,
+    /// each one's text (none where it could not be read).
+    pub fn new(sources: &[String], contents: &[Option<String>]) -> Self {
+        Self {
+            sources: serde_json::to_string(sources).unwrap_or_else(|_| "[]".to_string()),
+            contents: serde_json::to_string(contents).unwrap_or_else(|_| "[]".to_string()),
+        }
+    }
+}
+
+/// [`extract`], with the sources written once for every map of a build.
+///
+/// # Panics
+///
+/// Never: there is always a line to add to.
+pub fn extract_with(js: &str, file: &str, shared: &Sources) -> (String, String) {
+    // Stand-ins the map is written around, then replaced by the JSON
+    // `shared` holds: so the map's fields are in the order serde_json
+    // writes them, as they were. A control character never appears in a
+    // file name or in `mappings`.
+    const SOURCES: &str = "\u{0}wf:sources";
+    const CONTENTS: &str = "\u{0}wf:contents";
     let mut code = String::with_capacity(js.len());
     let mut lines: Vec<Vec<Segment>> = vec![Vec::new()];
     // The UTF-16 column the next character written takes.
@@ -89,12 +125,19 @@ pub fn extract(
     let map = serde_json::json!({
         "version": 3,
         "file": file,
-        "sources": sources,
-        "sourcesContent": contents,
+        "sources": SOURCES,
+        "sourcesContent": CONTENTS,
         "names": [],
         "mappings": mappings(&lines),
-    });
-    (code, map.to_string())
+    })
+    .to_string()
+    .replacen(&serde_json::json!(SOURCES).to_string(), &shared.sources, 1)
+    .replacen(
+        &serde_json::json!(CONTENTS).to_string(),
+        &shared.contents,
+        1,
+    );
+    (code, map)
 }
 
 /// `<source>:<line>:<column>` (from 1), or `-`.
@@ -294,6 +337,31 @@ mod tests {
         // After the end marker, the compiler's own code is no one's.
         assert_eq!(at(6, 1), None);
         assert_eq!(at(99, 1), None);
+    }
+
+    #[test]
+    fn a_map_with_its_sources_written_once_is_the_map_written_whole() {
+        let js = format!("a();{}b();\n{}c();", marker(0, 3, 5), marker(1, 1, 1));
+        let sources = vec!["src/pages/a.wf".to_string(), "src/b \"q\".wf".to_string()];
+        let contents = vec![
+            Some("Page A {\n  Text(\"é \\u{1} \u{1}\")\n}\n".to_string()),
+            None,
+        ];
+        let (code, map) = extract(&js, "app.js", &sources, &contents);
+        let whole = serde_json::json!({
+            "version": 3,
+            "file": "app.js",
+            "sources": sources,
+            "sourcesContent": contents,
+            "names": [],
+            "mappings": serde_json::from_str::<serde_json::Value>(&map).unwrap()["mappings"],
+        })
+        .to_string();
+        assert_eq!(map, whole);
+        assert_eq!(code, "a();b();\nc();");
+        // One `Sources` serves every map of a build.
+        let shared = Sources::new(&sources, &contents);
+        assert_eq!(extract_with(&js, "app.js", &shared), (code, map));
     }
 
     #[test]

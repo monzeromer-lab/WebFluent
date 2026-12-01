@@ -64,10 +64,24 @@ fn built(
     out: &Path,
     cache: Option<&BuildCache>,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    built_as(project, vfs, out, cache, false)
+}
+
+/// [`built`], as an editor's preview builds it when `editor`: with node
+/// ids, and a source map beside every script.
+fn built_as(
+    project: &Path,
+    vfs: &dyn Vfs,
+    out: &Path,
+    cache: Option<&BuildCache>,
+    editor: bool,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let _ = std::fs::remove_dir_all(out);
     let options = BuildOptions {
         output_dir: Some(out.to_path_buf()),
         cache,
+        studio: editor,
+        sourcemap: editor,
         ..BuildOptions::new(project, vfs)
     };
     match build(&options) {
@@ -122,7 +136,16 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn an_edit_anywhere_builds_with_the_cache_what_it_builds_without() {
-    edits_agree(&tutorial("medium-field-notes", "edits"));
+    edits_agree(&tutorial("medium-field-notes", "edits"), false);
+}
+
+/// The same for an editor's preview, whose scripts each carry a map of
+/// every source: a chunk an edit did not change is read back, minified and
+/// mapped as the build before did it, and is still what a build from
+/// nothing writes.
+#[test]
+fn an_edit_anywhere_builds_the_same_for_an_editors_preview() {
+    edits_agree(&tutorial("medium-field-notes", "editor"), true);
 }
 
 /// The same over any project — Halyard, `site/` — too slow for every run:
@@ -134,16 +157,20 @@ fn an_edit_anywhere_in_a_named_project_builds_the_same() {
     let dir = std::env::temp_dir().join(format!("wf-build-cache-named-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy(&from, &dir);
-    edits_agree(&dir);
+    edits_agree(&dir, false);
 }
 
-fn edits_agree(project: &PathBuf) {
+fn edits_agree(project: &PathBuf, editor: bool) {
     let cached_out = project.with_extension("cached");
     let full_out = project.with_extension("full");
     let cache = BuildCache::in_memory();
 
-    let original = built(project, &FsVfs, &cached_out, Some(&cache)).expect("the tutorial builds");
-    assert_eq!(built(project, &FsVfs, &full_out, None).unwrap(), original);
+    let original =
+        built_as(project, &FsVfs, &cached_out, Some(&cache), editor).expect("the tutorial builds");
+    assert_eq!(
+        built_as(project, &FsVfs, &full_out, None, editor).unwrap(),
+        original
+    );
 
     let mut files = Vec::new();
     sources(&project.join("src"), &mut files);
@@ -165,8 +192,8 @@ fn edits_agree(project: &PathBuf) {
             edited.replace_range(start..end, &format!("{}·", &text[start..end]));
             let mut vfs = OverlayVfs::over_disk();
             vfs.set(file, edited);
-            let with = built(project, &vfs, &cached_out, Some(&cache));
-            let without = built(project, &vfs, &full_out, None);
+            let with = built_as(project, &vfs, &cached_out, Some(&cache), editor);
+            let without = built_as(project, &vfs, &full_out, None, editor);
             assert_eq!(
                 with.is_ok(),
                 without.is_ok(),
@@ -189,7 +216,7 @@ fn edits_agree(project: &PathBuf) {
         }
         // Undone, the cache gives back the site as it was.
         assert_eq!(
-            built(project, &FsVfs, &cached_out, Some(&cache)).unwrap(),
+            built_as(project, &FsVfs, &cached_out, Some(&cache), editor).unwrap(),
             original,
             "after undoing an edit to {}",
             file.display()
@@ -211,8 +238,8 @@ fn edits_agree(project: &PathBuf) {
     let mut vfs = OverlayVfs::over_disk();
     vfs.set(&config, edited);
     assert_eq!(
-        built(project, &vfs, &cached_out, Some(&cache)).unwrap(),
-        built(project, &vfs, &full_out, None).unwrap()
+        built_as(project, &vfs, &cached_out, Some(&cache), editor).unwrap(),
+        built_as(project, &vfs, &full_out, None, editor).unwrap()
     );
 
     for dir in [project, &cached_out, &full_out] {

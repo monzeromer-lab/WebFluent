@@ -492,7 +492,14 @@ pub fn persisted_values(
     program: &Program,
     env: &BTreeMap<String, serde_json::Value>,
 ) -> BTreeMap<String, serde_json::Value> {
-    let scope = crate::project::static_eval::Scope::from_program_with_env(program, &[], env);
+    // Worked out once a persisted value needs it: most programs have none,
+    // and the scope is most of what this costs.
+    let worked_out = std::cell::OnceCell::new();
+    let scope = || {
+        worked_out.get_or_init(|| {
+            crate::project::static_eval::Scope::from_program_with_env(program, &[], env)
+        })
+    };
     let mut out = BTreeMap::new();
     for decl in &program.declarations {
         let (owner, body) = match decl {
@@ -508,7 +515,7 @@ pub fn persisted_values(
             if !st.persist || st.policy.as_ref().is_some_and(|p| p.key.is_some()) {
                 continue;
             }
-            let Some(value) = crate::project::static_eval::eval(&st.value, &scope) else {
+            let Some(value) = crate::project::static_eval::eval(&st.value, scope()) else {
                 continue;
             };
             let value = value.to_json();
