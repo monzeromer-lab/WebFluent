@@ -5436,11 +5436,13 @@ impl core::marker::Unpin for webfluent::syntax::Dialect
 impl core::marker::UnsafeUnpin for webfluent::syntax::Dialect
 impl core::panic::unwind_safe::RefUnwindSafe for webfluent::syntax::Dialect
 impl core::panic::unwind_safe::UnwindSafe for webfluent::syntax::Dialect
+pub const webfluent::syntax::KEPT_PARSES_BYTES: usize
 pub const webfluent::syntax::WF2_MIGRATION: &str
 pub fn webfluent::syntax::comments(&str, &str) -> alloc::vec::Vec<(usize, usize, alloc::string::String)>
 pub fn webfluent::syntax::detect_dialect(&str) -> webfluent::syntax::Dialect
 pub fn webfluent::syntax::is_source_file(&std::path::Path) -> bool
 pub fn webfluent::syntax::parse_source(&str, &str) -> webfluent::diagnostics::error::diagnostic::Result<webfluent::syntax::parser::Program>
+pub fn webfluent::syntax::parse_source_kept(&str, &str) -> (webfluent::syntax::parser::Program, alloc::vec::Vec<webfluent::diagnostics::Diagnostic>)
 pub fn webfluent::syntax::parse_source_recovering(&str, &str) -> (webfluent::syntax::parser::Program, alloc::vec::Vec<webfluent::diagnostics::Diagnostic>)
 pub fn webfluent::syntax::prefer_own_components(&mut webfluent::syntax::parser::Program)
 pub mod webfluent::template
