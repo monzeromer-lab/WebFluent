@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: The tag is vX.Y.Z
         run: |
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$TAG"; then
             echo "::error::the tag must be vX.Y.Z; refusing to release from this one"
             exit 1
           fi
