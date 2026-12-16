@@ -131,6 +131,8 @@ mod layers;
 mod layout_equivalence;
 #[path = "list_folds.rs"]
 mod list_folds;
+#[path = "main_stack.rs"]
+mod main_stack;
 #[path = "markdown.rs"]
 mod markdown;
 mod migrate_seven;

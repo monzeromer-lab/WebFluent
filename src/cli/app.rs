@@ -568,9 +568,28 @@ enum ApiAction {
     },
 }
 
+/// The stack a command runs in. The main thread's is the system's choice:
+/// 8 MB on Linux and macOS and 1 MB on Windows, where a debug build
+/// overflowed it reading its arguments. The memory is only reserved, and
+/// touched as deep as a command goes.
+const COMMAND_STACK: usize = 16 * 1024 * 1024;
+
 /// Runs the `wf` command: parses the arguments, runs the command, and
 /// exits with its status.
 pub fn main() {
+    // Named as the thread it stands in for, which a panic's message says.
+    let command = std::thread::Builder::new()
+        .name("main".to_string())
+        .stack_size(COMMAND_STACK)
+        .spawn(run)
+        .expect("a thread for the command");
+    if let Err(panic) = command.join() {
+        // Its message is printed; the process still ends as a panic does.
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn run() {
     let cli = Cli::parse();
 
     // `wf build` and `wf serve` print a build's findings as they find them.
