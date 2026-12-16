@@ -1,0 +1,7 @@
+# The compiler carries many of these files inside it, and its tests compare
+# others byte for byte, so a checkout on Windows has the same line endings as
+# one anywhere else.
+* text=auto eol=lf
+
+# Checked in with Windows' line endings; kept as it is.
+wix/main.wxs -text

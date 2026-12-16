@@ -550,11 +550,14 @@ pub fn agents_md() -> String {
     let template = include_str!("init/agents-template.md");
     template
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{grammar}}", &for_agents_section("Grammar summary"))
-        .replace("{{idioms}}", &for_agents_section("Ten idioms"))
+        .replace(
+            "{{grammar}}",
+            &for_agents_section(AGENTS, "Grammar summary"),
+        )
+        .replace("{{idioms}}", &for_agents_section(AGENTS, "Ten idioms"))
         .replace(
             "{{mistakes}}",
-            &for_agents_section("Common mistakes").replace(
+            &for_agents_section(AGENTS, "Common mistakes").replace(
                 "A diagnostic's code is in \"Compiler diagnostics\", with its fix.",
                 "`wf explain CODE` prints a code's meaning and its fix.",
             ),
@@ -562,17 +565,19 @@ pub fn agents_md() -> String {
 }
 
 /// A `###` section of the reference's `## For agents`, from its heading to
-/// the next heading, raised to `##`.
-fn for_agents_section(title: &str) -> String {
-    let start = AGENTS
+/// the next heading, raised to `##`. Either line ending is read: a `wf` built
+/// from a Windows checkout carried `\r\n`, found no heading and panicked.
+fn for_agents_section(agents: &str, title: &str) -> String {
+    let agents = agents.replace("\r\n", "\n");
+    let start = agents
         .find("\n## For agents\n")
         .and_then(|at| {
-            AGENTS[at..]
+            agents[at..]
                 .find(&format!("\n### {title}\n"))
                 .map(|s| at + s + 1)
         })
         .unwrap_or_else(|| panic!("AGENTS.md has no `### {title}` under `## For agents`"));
-    let body = &AGENTS[start + "### ".len() + title.len() + 1..];
+    let body = &agents[start + "### ".len() + title.len() + 1..];
     let mut end = 0;
     let mut fenced = false;
     for line in body.split_inclusive('\n') {
@@ -788,6 +793,19 @@ const SLIDES: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `wf` built from a checkout with Windows' line endings carries the
+    /// reference with them, and `wf init` panicked looking for a heading.
+    #[test]
+    fn the_reference_is_read_with_either_line_ending() {
+        let unix = AGENTS.replace("\r\n", "\n");
+        let windows = unix.replace('\n', "\r\n");
+        for title in ["Grammar summary", "Ten idioms", "Common mistakes"] {
+            let section = for_agents_section(&unix, title);
+            assert!(section.lines().count() > 5, "{title}: {section}");
+            assert_eq!(for_agents_section(&windows, title), section, "{title}");
+        }
+    }
 
     /// Every file under `src/tools/init/<template>/` is one the template writes:
     /// a file added to a starter and left out of its table is a starter that
