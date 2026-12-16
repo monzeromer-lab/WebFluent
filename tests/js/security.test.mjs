@@ -147,6 +147,21 @@ test("a Markdown link or image a browser would run is drawn as its words", () =>
   WF.setBasePath("");
 });
 
+test("a link takes the base path only when it is a path of the site's own", () => {
+  const { WF } = loadRuntime();
+  const away = ["https://example.com/a", "//cdn.example/x", "mailto:a@example.com", "#top", "?q=1", ""];
+  for (const base of ["", "/site/"]) {
+    WF.setBasePath(base);
+    for (const url of away) assert.equal(WF.siteHref(url), url);
+    assert.equal(WF.siteHref("/guide"), base ? "/site/guide" : "/guide");
+    // The path in front used to be all that stopped these from running.
+    for (const url of ["javascript:alert(1)", " java\tscript:alert(1)", "data:text/html,x", null]) {
+      assert.equal(WF.siteHref(url), "", `siteHref(${JSON.stringify(url)})`);
+    }
+  }
+  WF.setBasePath("");
+});
+
 test("inert Markdown shows text somebody else wrote and nothing in it runs", () => {
   const { WF } = loadRuntime();
   const inert = (md) => WF.markdown(md, { inert: true });

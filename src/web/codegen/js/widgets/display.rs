@@ -399,14 +399,14 @@ impl JsCodegen {
             })
         };
         if let Some(captions) = named("captions") {
-            let src = self.emit_expr(captions);
+            let src = self.url_value(captions);
             self.emit_line(&format!(
                 "{var}.appendChild(WF.el(\"track\", {{ kind: \"captions\", src: {src}, srclang: document.documentElement.lang || \"en\", default: true }}));"
             ));
         }
         self.emit_line(&format!("{parent}.appendChild({var});"));
         if let Some(transcript) = named("transcript") {
-            let href = self.emit_expr(transcript);
+            let href = self.url_value(transcript);
             self.emit_line(&format!(
                 "{parent}.appendChild(WF.el(\"a\", {{ className: \"wf-transcript\", href: {href} }}, \"Read the transcript\"));"
             ));

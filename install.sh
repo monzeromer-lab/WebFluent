@@ -15,16 +15,30 @@ set -euo pipefail
 
 REPO="monzeromer-lab/WebFluent"
 
-# The glibc the Linux build needs: what the release's build machine has.
+# The glibc the Linux build needs: what the release's build machine has. The
+# release workflow reads this line and refuses a binary that needs more.
 GLIBC_NEEDED="2.39"
 
-# `gnu` when this machine's glibc is at least GLIBC_NEEDED, `musl` otherwise
-# (no glibc at all, as on Alpine, is musl too).
+# The glibc release $1 needs. Up to v8.1.0 they were built on whichever
+# Ubuntu was GitHub's latest, and came to need 2.43.
+glibc_needed() {
+    if [ "$(printf '%s\n%s\n' "$1" v8.1.0 | sort -V | head -n1)" = "$1" ]; then
+        echo 2.43
+    else
+        echo "$GLIBC_NEEDED"
+    fi
+}
+
+# The build of release $1 for this machine: `gnu` when its glibc is at least
+# the one that release needs, `musl` otherwise (no glibc at all, as on
+# Alpine, is musl too).
 pick_libc() {
+    local have needed
+    needed=$(glibc_needed "$1")
     have=$(ldd --version 2>/dev/null | head -n1 | grep -Eo '[0-9]+\.[0-9]+$' || true)
     if [ -z "$have" ]; then
         echo musl
-    elif [ "$(printf '%s\n%s\n' "$GLIBC_NEEDED" "$have" | sort -V | head -n1)" = "$GLIBC_NEEDED" ]; then
+    elif [ "$(printf '%s\n%s\n' "$needed" "$have" | sort -V | head -n1)" = "$needed" ]; then
         echo gnu
     else
         echo musl
@@ -105,16 +119,6 @@ main() {
         *)             die "unsupported architecture: $(uname -m). Try: cargo install webfluent";;
     esac
 
-    # Linux x86_64 has two builds from 8.0 on: one against glibc (built on
-    # the newest Ubuntu GitHub offers, so it needs that glibc or newer) and
-    # one linked statically against musl, which runs anywhere — an older
-    # distribution, Alpine, a container. The glibc one is chosen when this
-    # machine's glibc is new enough; `WF_LIBC=musl` asks for the other.
-    LIBC=""
-    if [ "$OS" = "linux" ] && [ "$ARCH" = "x86_64" ]; then
-        LIBC="${WF_LIBC:-$(pick_libc)}"
-    fi
-
     if [ -n "${WF_VERSION:-}" ]; then
         VERSION="$WF_VERSION"
     elif [ -n "${WF_INSTALL_BASE_URL:-}" ]; then
@@ -126,6 +130,16 @@ main() {
     [ -n "$VERSION" ] || die "could not determine the latest version (GitHub API rate limit?). Set WF_VERSION=v7.0.1 to pin one."
     printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
         || die "a version is vX.Y.Z, not $VERSION"
+
+    # Linux x86_64 has two builds from 8.0 on: one against glibc, which needs
+    # its build machine's glibc or newer, and one linked statically against
+    # musl, which runs anywhere — an older distribution, Alpine, a container.
+    # The glibc one is chosen when this machine's glibc is new enough;
+    # `WF_LIBC=musl` asks for the other.
+    LIBC=""
+    if [ "$OS" = "linux" ] && [ "$ARCH" = "x86_64" ]; then
+        LIBC="${WF_LIBC:-$(pick_libc "$VERSION")}"
+    fi
 
     case "$LIBC" in
         musl) ASSET="wf-$VERSION-$ARCH-$OS-musl.tar.gz";;
@@ -154,6 +168,10 @@ main() {
     if [ ! -f "$TMP/unpacked/wf" ] || [ -L "$TMP/unpacked/wf" ]; then
         die "the archive did not contain a wf binary"
     fi
+    # A build this machine cannot start must not replace one that works.
+    chmod +x "$TMP/unpacked/wf"
+    "$TMP/unpacked/wf" --version >/dev/null \
+        || die "this build of wf does not start here (see above). Nothing was installed. On Linux x86_64, WF_LIBC=musl picks the static build; otherwise: cargo install webfluent"
 
     mkdir -p "$INSTALL_DIR"
     mv "$TMP/unpacked/wf" "$INSTALL_DIR/wf"

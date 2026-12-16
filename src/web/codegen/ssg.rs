@@ -1403,11 +1403,7 @@ fn render_ui_element(ui: &UIElement, ctx: &mut SsgContext) -> String {
                     matches!(a, Arg::Named(k, Expr::StringLiteral(v)) if k == "active" && v == "prefix")
                 });
                 let current = link_is_current(&href, &ctx.current_path, prefix);
-                let href = if ctx.link_base.is_empty() {
-                    href
-                } else {
-                    format!("{}{}", ctx.link_base, href)
-                };
+                let href = crate::project::url::site_href(&href, &ctx.link_base);
                 return render_linked_item(&class, &href, current, ui, ctx);
             }
             // A `Breadcrumb.Item` without `to` is the current page, a
@@ -2458,12 +2454,7 @@ pub(crate) fn render_builtin<C: Paint>(name: &str, ui: &UIElement, ctx: &mut C) 
                             address_text(val, &ctx.scope).or_else(|| static_attr(val, &ctx.scope))
                         {
                             let s = crate::project::url::guard(&s).to_string();
-                            // Use config base_path for absolute links
-                            let href = if ctx.link_base.is_empty() {
-                                s.clone()
-                            } else {
-                                format!("{}{}", ctx.link_base, s)
-                            };
+                            let href = crate::project::url::site_href(&s, &ctx.link_base);
                             attrs.push(format!("href=\"{}\"", html_escape(&href)));
                             let prefix = ui.args.iter().any(|a| {
                                 matches!(a, Arg::Named(k, Expr::StringLiteral(v)) if k == "active" && v == "prefix")

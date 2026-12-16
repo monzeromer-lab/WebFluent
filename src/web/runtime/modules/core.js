@@ -849,6 +849,15 @@
     if (_pathSignal) _pathSignal.set(_stripBase(window.location.pathname));
   }
 
+  /// Where a link to `url` goes: `safeUrl`, with the base path before a path
+  /// of the site's own (`/about`). `https://…`, `//host/x`, `mailto:…` and
+  /// `#section` are not the site's to move. The twin of
+  /// `project::url::site_href`.
+  function siteHref(url) {
+    const to = safeUrl(url);
+    return to.startsWith("/") && !to.startsWith("//") ? _basePath + to : to;
+  }
+
   /// Where the reader was sent: the element the address's `#fragment`
   /// names, scrolled into view. A pre-rendered page is replaced when its
   /// script takes over, and the browser's own jump to the fragment — made

@@ -71,7 +71,7 @@ pub const MODULES: &[Module] = &[
         same("every"), same("after"), same("listen"), same("allowSchemes"),
         same("ref"), same("safeUrl"), same("safePicture"), same("jsonAttr"), same("el"), same("bound"), same("text"), same("props"),
         same("onRoot"), same("mark"), same("rootAttrs"), same("classes"), same("caseOf"), same("readOf"), same("payload"),
-        same("emit"), same("navigate"), same("setSsgMode"), same("setBasePath"),
+        same("emit"), same("navigate"), same("setSsgMode"), same("setBasePath"), same("siteHref"),
         same("mount"), same("mainOf"), same("live"),
     ], deps: [], triggers: []),
     // What a branch, a list and a route need to put nodes in and take them
