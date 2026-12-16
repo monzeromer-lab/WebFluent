@@ -117,6 +117,10 @@
           "setBasePath"
         ],
         [
+          "siteHref",
+          "siteHref"
+        ],
+        [
           "mount",
           "mount"
         ],

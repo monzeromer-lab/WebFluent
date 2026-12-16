@@ -600,6 +600,10 @@ impl JsCodegen {
             Arg::Named(k, v) if k == "to" => Some(self.emit_expr(v)),
             _ => None,
         });
+        let link = ui.args.iter().find_map(|a| match a {
+            Arg::Named(k, v) if k == "to" => Some(self.site_href(v, &self.emit_expr(v))),
+            _ => None,
+        });
         let tag = match (parent_name, sub_name, &to) {
             (_, _, Some(_)) => "a",
             _ if declared.is_some() => declared.map_or("div", |sig| sig.tag),
@@ -611,16 +615,11 @@ impl JsCodegen {
         // Hyphenated and unknown named arguments are attributes here
         // too (`Card.Header(id: …)`, `List.Item(aria-current: …)`).
         let mut attrs = vec![format!("className: \"{}\"", class)];
-        if let Some(href) = &to {
-            let bp = if self.base_path.is_empty() {
-                String::new()
-            } else {
-                "WF._basePath + ".to_string()
-            };
+        if let (Some(href), Some(link)) = (&to, &link) {
             let href_attr = if self.is_reactive(href) {
-                format!("() => {bp}{href}")
+                format!("() => {link}")
             } else {
-                format!("{bp}{href}")
+                link.clone()
             };
             attrs.push(format!("href: {href_attr}"));
             if !self.ssg_mode {
@@ -1073,8 +1072,8 @@ impl JsCodegen {
                             let v = self.route_value(val);
                             *link_to = Some(v.clone());
                             if self.ssg_mode && !matches!(name, "Button" | "IconButton") {
-                                // SSG: plain links with base path prepended
-                                attrs.push(format!("href: WF._basePath + {v}"));
+                                // SSG: plain links, the site's own under the base path
+                                attrs.push(format!("href: {}", self.linked_under_base(val, &v)));
                             } else if matches!(name, "Button" | "IconButton") {
                                 // A button is no link: an `href` on it goes
                                 // nowhere, so a press navigates.
@@ -1602,6 +1601,41 @@ impl JsCodegen {
         match val {
             Expr::InterpolatedString(_) => format!("WF.safeUrl({})", self.encoded_address(val)),
             _ => self.url_value(val),
+        }
+    }
+
+    /// The `href` of a link to `val`, emitted as `v`: a path of the site's own
+    /// begins with the base path, and any other address is as written.
+    ///
+    /// How an address begins is often in the source, and then the build
+    /// decides. Where it is not, the runtime does (`WF.siteHref`).
+    pub(in super::super) fn linked_under_base(&self, val: &Expr, v: &str) -> String {
+        // Served from its root, the site adds nothing to any address.
+        if self.base_path.is_empty() {
+            return format!("WF._basePath + {v}");
+        }
+        let opening = match val {
+            Expr::StringLiteral(s) => Some(s.as_str()),
+            Expr::InterpolatedString(parts) => match parts.first() {
+                Some(StringPart::Literal(s)) if !s.is_empty() => Some(s.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match opening {
+            Some(s) if crate::project::url::is_site_path(s) => format!("WF._basePath + {v}"),
+            Some(_) => v.to_string(),
+            None => format!("WF.siteHref({v})"),
+        }
+    }
+
+    /// [`Self::linked_under_base`] for a part's link, which on a site served
+    /// from its root is the address alone.
+    pub(in super::super) fn site_href(&self, val: &Expr, v: &str) -> String {
+        if self.base_path.is_empty() {
+            v.to_string()
+        } else {
+            self.linked_under_base(val, v)
         }
     }
 

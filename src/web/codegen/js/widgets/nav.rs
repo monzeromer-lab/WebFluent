@@ -245,7 +245,7 @@ impl JsCodegen {
                             let to = ui_child.args.iter().find_map(|a| {
                                 if let Arg::Named(k, v) = a {
                                     if k == "to" {
-                                        Some(self.emit_expr(v))
+                                        Some((v, self.emit_expr(v)))
                                     } else {
                                         None
                                     }
@@ -264,12 +264,8 @@ impl JsCodegen {
                                     None
                                 }
                             });
-                            if let Some(href) = to {
-                                let bp = if self.base_path.is_empty() {
-                                    String::new()
-                                } else {
-                                    "WF._basePath + ".to_string()
-                                };
+                            if let Some((val, href)) = to {
+                                let link = self.site_href(val, &href);
                                 // In the SPA the item navigates in place, as a
                                 // Link does; it used to be a plain href, so
                                 // every rail click reloaded the whole app.
@@ -281,8 +277,8 @@ impl JsCodegen {
                                     )
                                 };
                                 self.emit_line(&format!(
-                                        "const {} = WF.el(\"a\", {{ className: \"wf-sidebar__item\", href: {} {}{}{} }});",
-                                        item_var, bp, href, click, self.wf_node_inline(ui_child)
+                                        "const {} = WF.el(\"a\", {{ className: \"wf-sidebar__item\", href: {}{}{} }});",
+                                        item_var, link, click, self.wf_node_inline(ui_child)
                                     ));
                                 let prefix = ui_child.args.iter().any(|a| {
                                     matches!(a, Arg::Named(k, Expr::StringLiteral(v)) if k == "active" && v == "prefix")
@@ -370,7 +366,7 @@ impl JsCodegen {
                     let to = ui_child.args.iter().find_map(|a| {
                         if let Arg::Named(k, v) = a {
                             if k == "to" {
-                                Some(self.emit_expr(v))
+                                Some((v, self.emit_expr(v)))
                             } else {
                                 None
                             }
@@ -378,12 +374,8 @@ impl JsCodegen {
                             None
                         }
                     });
-                    if let Some(href) = to {
-                        let bp = if self.base_path.is_empty() {
-                            String::new()
-                        } else {
-                            "WF._basePath + ".to_string()
-                        };
+                    if let Some((val, href)) = to {
+                        let link = self.site_href(val, &href);
                         // A single-page build routes the press, as a
                         // `Link` does; a plain href reloaded the page.
                         let routed = if self.ssg_mode {
@@ -394,8 +386,8 @@ impl JsCodegen {
                             )
                         };
                         self.emit_line(&format!(
-                            "const {} = WF.el(\"a\", {{ className: \"wf-breadcrumb__item\", href: {}{}{}{} }});",
-                            item_var, bp, href, routed, self.wf_node_inline(ui_child)
+                            "const {} = WF.el(\"a\", {{ className: \"wf-breadcrumb__item\", href: {}{}{} }});",
+                            item_var, link, routed, self.wf_node_inline(ui_child)
                         ));
                     } else {
                         self.emit_line(&format!(

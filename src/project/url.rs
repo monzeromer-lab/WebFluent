@@ -82,6 +82,26 @@ pub fn guard(url: &str) -> &str {
     if is_safe(url) { url } else { "" }
 }
 
+/// Whether `url` is a path from this site's root: `/about`, and not
+/// `//host/x`, `https://…`, `mailto:…` or `#section`. Only such a path is
+/// served under the site's `base_path`.
+pub(crate) fn is_site_path(url: &str) -> bool {
+    url.starts_with('/') && !url.starts_with("//")
+}
+
+/// Where a link to `url` goes on a site served under `base`: [`guard`], with
+/// `base` before a path of the site's own ([`is_site_path`]).
+///
+/// The twin of the runtime's `WF.siteHref`.
+pub(crate) fn site_href(url: &str, base: &str) -> String {
+    let url = guard(url);
+    if is_site_path(url) {
+        format!("{}{url}", base.trim_end_matches('/'))
+    } else {
+        url.to_string()
+    }
+}
+
 /// Whether `url` is a picture carried in the address itself:
 /// `data:image/<type>`, then its parameters or the `,` that starts the
 /// data. `data:image/svg+xml` is one too — an `<img>` draws an SVG without

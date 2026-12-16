@@ -16,6 +16,8 @@ mod app_reports;
 mod arabic_source;
 #[path = "assets_data.rs"]
 mod assets_data;
+#[path = "base_path_links.rs"]
+mod base_path_links;
 #[path = "boundaries.rs"]
 mod boundaries;
 #[path = "build_and_runtime_agree.rs"]
