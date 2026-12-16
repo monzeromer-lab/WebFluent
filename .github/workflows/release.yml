@@ -43,9 +43,12 @@ jobs:
       - name: The tag agrees with the source
         run: scripts/release-preflight.sh "$TAG"
 
+  # On a named Ubuntu, not `ubuntu-latest`: a binary needs the glibc of the
+  # machine that built it, so the newest image makes one that older
+  # distributions, and GitHub's own ubuntu-24.04, cannot start.
   build-linux:
     needs: preflight
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -63,6 +66,9 @@ jobs:
       # the root builds the root package alone.
       - name: Build release
         run: cargo build --release --locked --workspace
+
+      - name: The binaries need no newer glibc than install.sh says
+        run: scripts/check-glibc.sh target/release/wf target/release/wf-lsp
 
       # Pinned and locked: a tool that runs where the release is assembled
       # is part of what the release is.
@@ -132,6 +138,9 @@ jobs:
 
       - name: Build release
         run: cargo build --release --locked --workspace --target "$TARGET"
+
+      - name: The binaries need no newer glibc than install.sh says
+        run: scripts/check-glibc.sh "target/$TARGET/release/wf" "target/$TARGET/release/wf-lsp"
 
       - name: Create tarballs
         run: |
