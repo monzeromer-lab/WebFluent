@@ -1548,10 +1548,13 @@ fn a_part_with_a_destination_inside_a_loop_is_a_link() {
         "page P(path: \"/\") { state names = [\"a\"]\n Sidebar { for n in names by n { Sidebar.Item(to: \"/x/{n}\") { Text(n) } } } }",
     );
     assert!(
-        out.contains("WF.el(\"a\", { className: \"wf-sidebar__item\", href: () => `/x/${$n()}`"),
+        out.contains("WF.el(\"a\", { className: \"wf-sidebar__item\", href: () => WF.safeUrl(`/x/${encodeURIComponent($n())}`)"),
         "{out}"
     );
-    assert!(out.contains("WF.navigate(`/x/${$n()}`)"), "{out}");
+    assert!(
+        out.contains("WF.navigate(WF.safeUrl(`/x/${encodeURIComponent($n())}`))"),
+        "{out}"
+    );
     assert!(out.contains("WF.activeLink("), "{out}");
     assert!(!out.contains("to: `/x/${"), "{out}");
 }

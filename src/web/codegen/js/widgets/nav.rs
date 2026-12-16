@@ -242,17 +242,11 @@ impl JsCodegen {
                         }
                         "Item" => {
                             let item_var = self.fresh_var();
-                            let to = ui_child.args.iter().find_map(|a| {
-                                if let Arg::Named(k, v) = a {
-                                    if k == "to" {
-                                        Some((v, self.emit_expr(v)))
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
+                            let to = ui_child.args.iter().find_map(|a| match a {
+                                Arg::Named(k, v) if k == "to" => Some(v),
+                                _ => None,
                             });
+                            let to = to.map(|v| (v, self.route_value(v)));
                             let icon = ui_child.args.iter().find_map(|a| {
                                 if let Arg::Named(k, v) = a {
                                     if k == "icon" {
@@ -363,17 +357,11 @@ impl JsCodegen {
                 if matches!(&ui_child.component, ComponentRef::SubComponent(p, s) if p == "Breadcrumb" && s == "Item")
                 {
                     let item_var = self.fresh_var();
-                    let to = ui_child.args.iter().find_map(|a| {
-                        if let Arg::Named(k, v) = a {
-                            if k == "to" {
-                                Some((v, self.emit_expr(v)))
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
+                    let to = ui_child.args.iter().find_map(|a| match a {
+                        Arg::Named(k, v) if k == "to" => Some(v),
+                        _ => None,
                     });
+                    let to = to.map(|v| (v, self.route_value(v)));
                     if let Some((val, href)) = to {
                         let link = self.site_href(val, &href);
                         // A single-page build routes the press, as a

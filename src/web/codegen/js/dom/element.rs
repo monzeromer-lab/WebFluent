@@ -596,14 +596,16 @@ impl JsCodegen {
         // `Breadcrumb.Item` reached through a `for` or an `if`, which
         // the owner's own emitter does not see. It used to become a
         // `<li to="…">` that went nowhere.
-        let to = ui.args.iter().find_map(|a| match a {
-            Arg::Named(k, v) if k == "to" => Some(self.emit_expr(v)),
+        // Where it goes is held to the schemes a browser may follow, as a
+        // `Link`'s is.
+        let dest = ui.args.iter().find_map(|a| match a {
+            Arg::Named(k, v) if k == "to" => Some(v),
             _ => None,
         });
-        let link = ui.args.iter().find_map(|a| match a {
-            Arg::Named(k, v) if k == "to" => Some(self.site_href(v, &self.emit_expr(v))),
-            _ => None,
-        });
+        let to = dest.map(|v| self.route_value(v));
+        let link = dest
+            .zip(to.as_deref())
+            .map(|(v, href)| self.site_href(v, href));
         let tag = match (parent_name, sub_name, &to) {
             (_, _, Some(_)) => "a",
             _ if declared.is_some() => declared.map_or("div", |sig| sig.tag),
@@ -656,7 +658,11 @@ impl JsCodegen {
                 {
                     continue;
                 }
-                let value = self.emit_expr(v);
+                let value = if crate::project::url::URL_ATTRS.contains(&k.as_str()) {
+                    self.url_value(v)
+                } else {
+                    self.emit_expr(v)
+                };
                 let key = attr_key(k);
                 if self.is_reactive(&value) {
                     attrs.push(format!("{key}: () => {value}"));
