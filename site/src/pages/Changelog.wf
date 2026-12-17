@@ -8,7 +8,8 @@ page Changelog(path: "/changelog", title: "Changelog — WebFluent", description
         style { flex-wrap: nowrap; gap: 0; @md { gap: 32px } @xl { gap: 48px } }
 
         VersionList(releases: [
-                ReleaseNotes(version: "8.1.0", id: "8.1.0"),
+                ReleaseNotes(version: "8.1.1", id: "8.1.1"),
+                ReleaseNotes(version: "8.1.0", id: "8.1.0", date: "2026-11-27"),
                 ReleaseNotes(version: "8.0.0", id: "8.0.0", date: "2026-11-26"),
                 ReleaseNotes(version: "7.2.0", id: "7.2.0", date: "2026-11-23"),
                 ReleaseNotes(version: "7.1.1", id: "7.1.1", date: "2026-11-18"),
@@ -81,7 +82,51 @@ page Changelog(path: "/changelog", title: "Changelog — WebFluent", description
                 }
             }
 
-            ReleaseEntry(ReleaseNotes(version: "8.1.0", id: "8.1.0", summary: #"Templates in a Rust web server take a few lines: the `axum` and `actix`
+            ReleaseEntry(ReleaseNotes(version: "8.1.1", id: "8.1.1", summary: #"A security fix for links whose address comes from data, and fixes for
+Windows, for Ubuntu 24.04 and for sites under a `base_path`. Nothing is
+removed or renamed ([STABILITY.md](https://github.com/monzeromer-lab/WebFluent/blob/master/STABILITY.md))."#, sections: [
+                NotesSection(title: #"Security"#, id: "8.1.1-security", items: [
+                    Change(text: #"**A `javascript:` address from a page's data no longer runs.** A `Link`
+already refused one. A sidebar item's and a breadcrumb's `to:`, a
+player's `transcript:` and `captions:`, and an `href:` or `src:` on a
+part did not. If your site puts addresses its users write in any of
+those, update and build it again."#),
+                    Change(text: #"`serde_json` is 1.0.157, past RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+RUSTSEC-2026-0659."#)
+                ]),
+                NotesSection(title: #"Links under a `base_path`"#, id: "8.1.1-links-under-a-base-path", items: [
+                    Change(text: #"**A link to another site stays one.** A static build wrote the base path
+before every `to:`, so `Link(to: "https://example.com")` went to
+`/sitehttps://example.com`. Only a path from the site's root takes it
+now, in links, sidebar items and breadcrumbs."#),
+                    Change(text: #"What is spliced into the address of a sidebar item or a breadcrumb is
+encoded, as in a `Link`: `R&D` becomes `R%26D`."#)
+                ]),
+                NotesSection(title: #"Installing and starting"#, id: "8.1.1-installing-and-starting", items: [
+                    Change(text: #"**`wf init` works on Windows.** The Windows build carried its language
+reference with Windows' line endings, did not find a heading in it and
+stopped."#),
+                    Change(text: #"**Ubuntu 24.04**: the x86_64 Linux build needs glibc 2.39 again; 8.1.0's
+needed 2.43 and did not start there. `install.sh` knows which releases
+need which, and does not replace a working `wf` with one that does not
+start."#),
+                    Change(text: #"A command runs in a stack of its own size. A debug build of `wf`
+overflowed the one Windows gives."#)
+                ]),
+                NotesSection(title: #"The runtime, the checker and the editor"#, id: "8.1.1-the-runtime-the-checker-and-the-editor", items: [
+                    Change(text: #"**A row dragged out of a `VirtualList`'s window** stays in the page until
+it is dropped; the drag used to end there."#),
+                    Change(text: #"**`T.decode` into `Json`** reads a key whose value is `undefined` as
+absent, as `JSON.stringify` writes it, and names where in the value
+something that is not JSON is."#),
+                    Change(text: #"**`wf fix --code V13`** no longer rewrites a call to a name the project
+declares itself."#),
+                    Change(text: #"**An editor's preview** rebuilds in about half the time after a small
+edit: 255 ms to 121 ms on a site of ours."#)
+                ])
+            ], count: 11))
+
+            ReleaseEntry(ReleaseNotes(version: "8.1.0", id: "8.1.0", date: "2026-11-27", when: "27 November 2026", summary: #"Templates in a Rust web server take a few lines: the `axum` and `actix`
 features make a render the framework's own response. This release also
 fixes Korean times in the static paint and makes `wf test` steadier on a
 slow machine. Nothing is removed or renamed ([STABILITY.md](https://github.com/monzeromer-lab/WebFluent/blob/master/STABILITY.md))."#, sections: [
@@ -122,7 +167,7 @@ On a slow machine a control drawn a moment late failed the test."#),
                     Change(text: #"A library build (`default-features = false`) no longer prints a warning."#),
                     Change(text: #"The Node package is on npm: `npm install webfluent`."#)
                 ])
-            ], count: 9))
+            ], count: 9), latest: true)
 
             ReleaseEntry(ReleaseNotes(version: "8.0.0", id: "8.0.0", date: "2026-11-26", when: "26 November 2026", summary: #"The first long-term release. For all of 8.x the language does not break:
 syntax, semantics, the built-ins and their props, the config keys and the
@@ -221,7 +266,7 @@ points into the bundled skill."#),
                     Change(text: #"The README lists every command, and the Node package says MPL-2.0, as
 the rest of WebFluent does."#)
                 ])
-            ], count: 24), latest: true)
+            ], count: 24))
 
             ReleaseEntry(ReleaseNotes(version: "7.2.0", id: "7.2.0", date: "2026-11-23", when: "23 November 2026", summary: #"Two commands for checking a site as a host and a reader meet it, keyed
 lists that move only what moved, a baseline palette that meets WCAG AA, and
@@ -4750,6 +4795,6 @@ flattened diagnostics, and the reason a theme failed to resolve."#),
             ], count: 15))
         }
 
-        DocsOnThisPage(sections: [Anchor(id: "8.1.0-templates-in-axum-and-actix-web", label: #"Templates in axum and Actix Web"#), Anchor(id: "8.1.0-fixes", label: #"Fixes"#)], source: "RELEASE_NOTES.md")
+        DocsOnThisPage(sections: [Anchor(id: "8.1.1-security", label: #"Security"#), Anchor(id: "8.1.1-links-under-a-base-path", label: #"Links under a `base_path`"#), Anchor(id: "8.1.1-installing-and-starting", label: #"Installing and starting"#), Anchor(id: "8.1.1-the-runtime-the-checker-and-the-editor", label: #"The runtime, the checker and the editor"#)], source: "RELEASE_NOTES.md")
     }
 }

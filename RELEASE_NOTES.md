@@ -1,3 +1,52 @@
+# WebFluent v8.1.1 Release Notes
+
+A security fix for links whose address comes from data, and fixes for
+Windows, for Ubuntu 24.04 and for sites under a `base_path`. Nothing is
+removed or renamed ([STABILITY.md](STABILITY.md)).
+
+## Security
+
+- **A `javascript:` address from a page's data no longer runs.** A `Link`
+  already refused one. A sidebar item's and a breadcrumb's `to:`, a
+  player's `transcript:` and `captions:`, and an `href:` or `src:` on a
+  part did not. If your site puts addresses its users write in any of
+  those, update and build it again.
+- `serde_json` is 1.0.157, past RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659.
+
+## Links under a `base_path`
+
+- **A link to another site stays one.** A static build wrote the base path
+  before every `to:`, so `Link(to: "https://example.com")` went to
+  `/sitehttps://example.com`. Only a path from the site's root takes it
+  now, in links, sidebar items and breadcrumbs.
+- What is spliced into the address of a sidebar item or a breadcrumb is
+  encoded, as in a `Link`: `R&D` becomes `R%26D`.
+
+## Installing and starting
+
+- **`wf init` works on Windows.** The Windows build carried its language
+  reference with Windows' line endings, did not find a heading in it and
+  stopped.
+- **Ubuntu 24.04**: the x86_64 Linux build needs glibc 2.39 again; 8.1.0's
+  needed 2.43 and did not start there. `install.sh` knows which releases
+  need which, and does not replace a working `wf` with one that does not
+  start.
+- A command runs in a stack of its own size. A debug build of `wf`
+  overflowed the one Windows gives.
+
+## The runtime, the checker and the editor
+
+- **A row dragged out of a `VirtualList`'s window** stays in the page until
+  it is dropped; the drag used to end there.
+- **`T.decode` into `Json`** reads a key whose value is `undefined` as
+  absent, as `JSON.stringify` writes it, and names where in the value
+  something that is not JSON is.
+- **`wf fix --code V13`** no longer rewrites a call to a name the project
+  declares itself.
+- **An editor's preview** rebuilds in about half the time after a small
+  edit: 255 ms to 121 ms on a site of ours.
+
 # WebFluent v8.1.0 Release Notes
 
 Templates in a Rust web server take a few lines: the `axum` and `actix`

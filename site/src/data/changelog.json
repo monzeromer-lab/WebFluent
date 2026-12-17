@@ -1,9 +1,106 @@
 [
  {
-  "version": "8.1.0",
-  "id": "8.1.0",
+  "version": "8.1.1",
+  "id": "8.1.1",
   "date": "",
   "when": "",
+  "summary": "A security fix for links whose address comes from data, and fixes for\nWindows, for Ubuntu 24.04 and for sites under a `base_path`. Nothing is\nremoved or renamed ([STABILITY.md](https://github.com/monzeromer-lab/WebFluent/blob/master/STABILITY.md)).",
+  "sections": [
+   {
+    "title": "Security",
+    "id": "8.1.1-security",
+    "intro": "",
+    "items": [
+     {
+      "text": "**A `javascript:` address from a page's data no longer runs.** A `Link`\nalready refused one. A sidebar item's and a breadcrumb's `to:`, a\nplayer's `transcript:` and `captions:`, and an `href:` or `src:` on a\npart did not. If your site puts addresses its users write in any of\nthose, update and build it again.",
+      "points": [],
+      "after": ""
+     },
+     {
+      "text": "`serde_json` is 1.0.157, past RUSTSEC-2026-0649, RUSTSEC-2026-0650 and\nRUSTSEC-2026-0659.",
+      "points": [],
+      "after": ""
+     }
+    ],
+    "after": ""
+   },
+   {
+    "title": "Links under a `base_path`",
+    "id": "8.1.1-links-under-a-base-path",
+    "intro": "",
+    "items": [
+     {
+      "text": "**A link to another site stays one.** A static build wrote the base path\nbefore every `to:`, so `Link(to: \"https://example.com\")` went to\n`/sitehttps://example.com`. Only a path from the site's root takes it\nnow, in links, sidebar items and breadcrumbs.",
+      "points": [],
+      "after": ""
+     },
+     {
+      "text": "What is spliced into the address of a sidebar item or a breadcrumb is\nencoded, as in a `Link`: `R&D` becomes `R%26D`.",
+      "points": [],
+      "after": ""
+     }
+    ],
+    "after": ""
+   },
+   {
+    "title": "Installing and starting",
+    "id": "8.1.1-installing-and-starting",
+    "intro": "",
+    "items": [
+     {
+      "text": "**`wf init` works on Windows.** The Windows build carried its language\nreference with Windows' line endings, did not find a heading in it and\nstopped.",
+      "points": [],
+      "after": ""
+     },
+     {
+      "text": "**Ubuntu 24.04**: the x86_64 Linux build needs glibc 2.39 again; 8.1.0's\nneeded 2.43 and did not start there. `install.sh` knows which releases\nneed which, and does not replace a working `wf` with one that does not\nstart.",
+      "points": [],
+      "after": ""
+     },
+     {
+      "text": "A command runs in a stack of its own size. A debug build of `wf`\noverflowed the one Windows gives.",
+      "points": [],
+      "after": ""
+     }
+    ],
+    "after": ""
+   },
+   {
+    "title": "The runtime, the checker and the editor",
+    "id": "8.1.1-the-runtime-the-checker-and-the-editor",
+    "intro": "",
+    "items": [
+     {
+      "text": "**A row dragged out of a `VirtualList`'s window** stays in the page until\nit is dropped; the drag used to end there.",
+      "points": [],
+      "after": ""
+     },
+     {
+      "text": "**`T.decode` into `Json`** reads a key whose value is `undefined` as\nabsent, as `JSON.stringify` writes it, and names where in the value\nsomething that is not JSON is.",
+      "points": [],
+      "after": ""
+     },
+     {
+      "text": "**`wf fix --code V13`** no longer rewrites a call to a name the project\ndeclares itself.",
+      "points": [],
+      "after": ""
+     },
+     {
+      "text": "**An editor's preview** rebuilds in about half the time after a small\nedit: 255 ms to 121 ms on a site of ours.",
+      "points": [],
+      "after": ""
+     }
+    ],
+    "after": ""
+   }
+  ],
+  "count": 11
+ },
+ {
+  "version": "8.1.0",
+  "id": "8.1.0",
+  "date": "2026-11-27",
+  "when": "27 November 2026",
   "summary": "Templates in a Rust web server take a few lines: the `axum` and `actix`\nfeatures make a render the framework's own response. This release also\nfixes Korean times in the static paint and makes `wf test` steadier on a\nslow machine. Nothing is removed or renamed ([STABILITY.md](https://github.com/monzeromer-lab/WebFluent/blob/master/STABILITY.md)).",
   "sections": [
    {
